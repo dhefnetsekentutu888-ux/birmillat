@@ -139,6 +139,16 @@ async function initDb() {
         )
     `);
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_certificates_event ON certificates (event_id)`);
+    // Public verification code printed on every certificate (BM-XXXXXXXX). Old rows get one too.
+    try { await db.execute(`ALTER TABLE certificates ADD COLUMN code TEXT`); } catch (e) {}
+    await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_code ON certificates (code)`);
+    await db.execute(`CREATE INDEX IF NOT EXISTS idx_certificates_user ON certificates (user_id)`);
+    try {
+        const missingCodes = await db.execute(`SELECT id FROM certificates WHERE code IS NULL`);
+        for (const row of missingCodes.rows) {
+            await db.execute({ sql: 'UPDATE certificates SET code = ? WHERE id = ?', args: [await uniqueCertificateCode(), row.id] });
+        }
+    } catch (e) { console.error('certificate code backfill failed:', e.message); }
 
     // In-app notification bell — separate from Telegram notifications, since
     // most users don't have that linked. This is what powers the bell icon
@@ -1516,8 +1526,23 @@ async function getEventById(id) {
     return result.rows[0] || null;
 }
 
+// An event counts as "current" for 24 hours after its start time: it stays under upcoming events,
+// attendees can still show their QR ticket and organizers can still scan it. Only after that does it
+// move to the past-events list and check-in closes.
+const EVENT_LIVE_WINDOW_MS = 24 * 60 * 60 * 1000;
+function isEventOver(event) { return Number(event.event_date) + EVENT_LIVE_WINDOW_MS < Date.now(); }
+
+// Everything that has started (even if still inside the 24h window) - used by the admin bot for certificates.
+async function getStartedEvents(limit) {
+    const result = await db.execute({
+        sql: `SELECT events.* FROM events WHERE events.status = 'approved' AND events.event_date < ? ORDER BY events.event_date DESC LIMIT ?`,
+        args: [Date.now(), limit]
+    });
+    return result.rows;
+}
+
 async function getApprovedEvents(category) {
-    const now = Date.now();
+    const now = Date.now() - EVENT_LIVE_WINDOW_MS;
     if (category) {
         const result = await db.execute({
             sql: `SELECT events.*, users.username AS creator_username, users.name AS creator_name,
@@ -1541,7 +1566,7 @@ async function getApprovedEvents(category) {
 }
 
 async function getPastEvents(category, limit) {
-    const now = Date.now();
+    const now = Date.now() - EVENT_LIVE_WINDOW_MS;
     const sql = category
         ? `SELECT events.*, users.username AS creator_username, users.name AS creator_name,
                   (SELECT COUNT(*) FROM event_attendees WHERE event_attendees.event_id = events.id) AS attendee_count
@@ -4389,6 +4414,16 @@ app.get('/checkin/:token', (req, res) => {
     res.sendFile(path.join(__dirname, 'checkin.html'));
 });
 
+app.get('/certificates', (req, res) => {
+    if (!req.session.userId) return res.redirect('/login');
+    res.sendFile(path.join(__dirname, 'certificates.html'));
+});
+
+app.get(['/sertifikat', '/sertifikat/:code'], (req, res) => {
+    res.set('X-Robots-Tag', 'noindex');
+    res.sendFile(path.join(__dirname, 'certificate-verify.html'));
+});
+
 app.get('/volunteer', (req, res) => {
     res.sendFile(path.join(__dirname, 'volunteer.html'));
 });
@@ -5237,7 +5272,7 @@ async function downloadTelegramPhotoBuffer(fileId) {
 // config works regardless of the uploaded image's actual resolution. Falls
 // back to a smaller font automatically if the name is too wide for a large
 // one to fit without running off the edge.
-async function generateCertificateImage(templateImageUrl, recipientName, nameXPct, nameYPct) {
+async function generateCertificateImage(templateImageUrl, recipientName, nameXPct, nameYPct, code) {
     const image = await Jimp.read(templateImageUrl);
     const maxWidth = image.bitmap.width * 0.85;
 
@@ -5253,6 +5288,21 @@ async function generateCertificateImage(templateImageUrl, recipientName, nameXPc
     const y = Math.max(0, (image.bitmap.height * (nameYPct / 100)) - (textHeight / 2));
 
     image.print(font, x, y, recipientName);
+
+    // Verification stamp at the bottom centre, on a translucent white pill so it stays readable on any
+    // template colour: "ID: BM-XXXXXXXX | birmillat.uz/sertifikat".
+    if (code) {
+        const stampFont = await Jimp.loadFont(image.bitmap.width >= 1800 ? Jimp.FONT_SANS_32_BLACK : Jimp.FONT_SANS_16_BLACK);
+        const label = `ID: ${code}  |  birmillat.uz/sertifikat`;
+        const labelW = Jimp.measureText(stampFont, label);
+        const labelH = Jimp.measureTextHeight(stampFont, label, labelW + 20);
+        const padX = Math.round(labelH * 0.9), padY = Math.round(labelH * 0.45);
+        const pill = new Jimp(labelW + padX * 2, labelH + padY * 2, 0xFFFFFFE0);
+        const px = Math.max(0, Math.round((image.bitmap.width - pill.bitmap.width) / 2));
+        const py = Math.max(0, Math.round(image.bitmap.height - pill.bitmap.height - image.bitmap.height * 0.03));
+        image.composite(pill, px, py);
+        image.print(stampFont, px + padX, py + padY, label);
+    }
     return image.getBufferAsync(Jimp.MIME_PNG);
 }
 
@@ -5274,22 +5324,63 @@ async function getCertificateTemplateById(id) {
     return result.rows[0] || null;
 }
 
-async function recordCertificate({ eventId, userId, templateId, recipientName, imageUrl, deliveredVia }) {
+// Certificate IDs look like BM-7K3QX9WD. The alphabet skips 0/O/1/I/L so they survive being read aloud or retyped.
+const CERT_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function generateCertificateCode() {
+    const bytes = crypto.randomBytes(8);
+    let out = '';
+    for (const b of bytes) out += CERT_CODE_ALPHABET[b % CERT_CODE_ALPHABET.length];
+    return 'BM-' + out;
+}
+async function uniqueCertificateCode() {
+    for (let i = 0; i < 10; i++) {
+        const code = generateCertificateCode();
+        const r = await db.execute({ sql: 'SELECT 1 FROM certificates WHERE code = ?', args: [code] });
+        if (r.rows.length === 0) return code;
+    }
+    throw new Error('Could not generate a unique certificate code');
+}
+// Accepts "bm-7k3qx9wd", " BM-7K3QX9WD " or just "7K3QX9WD"; returns the canonical form or null.
+function normalizeCertificateCode(input) {
+    let c = String(input || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (/^[A-HJKMNP-Z2-9]{8}$/.test(c)) c = 'BM-' + c;
+    return /^BM-[A-HJKMNP-Z2-9]{8}$/.test(c) ? c : null;
+}
+
+async function recordCertificate({ eventId, userId, templateId, recipientName, imageUrl, deliveredVia, code }) {
     const result = await db.execute({
-        sql: `INSERT INTO certificates (event_id, user_id, template_id, recipient_name, image_url, delivered_via, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [eventId, userId, templateId, recipientName, imageUrl, deliveredVia, Date.now()]
+        sql: `INSERT INTO certificates (event_id, user_id, template_id, recipient_name, image_url, delivered_via, created_at, code)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [eventId, userId, templateId, recipientName, imageUrl, deliveredVia, Date.now(), code]
     });
     return Number(result.lastInsertRowid);
 }
 
 async function getCertificatesForUser(userId) {
     const result = await db.execute({
-        sql: `SELECT c.*, e.title as event_title FROM certificates c JOIN events e ON e.id = c.event_id
+        sql: `SELECT c.*, e.title as event_title, e.event_date as event_date FROM certificates c JOIN events e ON e.id = c.event_id
               WHERE c.user_id = ? ORDER BY c.created_at DESC`,
         args: [userId]
     });
     return result.rows;
+}
+
+async function getCertificateByCode(code) {
+    const result = await db.execute({
+        sql: `SELECT c.*, e.title as event_title, e.event_date as event_date FROM certificates c JOIN events e ON e.id = c.event_id
+              WHERE c.code = ? LIMIT 1`,
+        args: [code]
+    });
+    return result.rows[0] || null;
+}
+
+// Who checked in, and which of them still has no certificate for this event. Sending only to the
+// second group means the command can be run again (e.g. after late scans) without duplicating anyone.
+async function getCertificateRecipients(eventId) {
+    const checkedIn = await getCheckedInAttendees(eventId);
+    const r = await db.execute({ sql: 'SELECT DISTINCT user_id FROM certificates WHERE event_id = ?', args: [eventId] });
+    const have = new Set(r.rows.map(x => Number(x.user_id)));
+    return { checkedIn, pending: checkedIn.filter(a => !have.has(Number(a.id))) };
 }
 
 
@@ -5912,7 +6003,7 @@ const adminCertDrafts = new Map();
 
 async function sendCertificatePreview(chatId, draft) {
     try {
-        const buffer = await generateCertificateImage(draft.imageUrl, 'Namuna Familiya', draft.nameXPct, draft.nameYPct);
+        const buffer = await generateCertificateImage(draft.imageUrl, 'Namuna Familiya', draft.nameXPct, draft.nameYPct, 'BM-7K3QX9WD');
         await sendTelegramPhotoTo(chatId, buffer, 'preview.png',
             `Shunday ko'rinadi (namuna ism bilan). Joylashuvni ${draft.nameXPct},${draft.nameYPct} qildik.`);
         await sendTelegramMessageTo(chatId,
@@ -6052,14 +6143,18 @@ async function handleCertCallback(chatId, messageId, data) {
         const eventId = data.slice('cert:ev:'.length);
         const event = await getEventById(eventId);
         if (!event) { await editTelegramMessage(chatId, messageId, "❌ Tadbir topilmadi."); return; }
-        const checkedIn = await getCheckedInAttendees(eventId);
+        const { checkedIn, pending } = await getCertificateRecipients(eventId);
         if (checkedIn.length === 0) {
             await editTelegramMessage(chatId, messageId, `"${event.title}" tadbirida hali hech kim check-in qilmagan.`);
             return;
         }
+        if (pending.length === 0) {
+            await editTelegramMessage(chatId, messageId, `"${event.title}" — check-in qilgan ${checkedIn.length} kishining hammasi sertifikat olgan ✅\n\nYangi check-in bo'lsa, keyinroq /sertifikat ni qayta bosing.`);
+            return;
+        }
         const templates = await getCertificateTemplates();
         await editTelegramMessage(chatId, messageId,
-            `"${event.title}" — check-in qilgan ${checkedIn.length} kishi.\n\nQaysi shablonni ishlatamiz?`,
+            `"${event.title}" — check-in qilgan ${checkedIn.length} kishi, ulardan ${checkedIn.length - pending.length} tasi sertifikat olgan.\nYangi sertifikat: ${pending.length} ta.\n\nQaysi shablonni ishlatamiz?`,
             { inline_keyboard: [
                 ...templates.map(t => ([{ text: t.name, callback_data: `cert:tpl_select:${eventId}:${t.id}` }])),
                 [{ text: '❌ Bekor qilish', callback_data: 'cert:cancel' }]
@@ -6072,14 +6167,18 @@ async function handleCertCallback(chatId, messageId, data) {
         const event = await getEventById(eventId);
         const template = await getCertificateTemplateById(templateId);
         if (!event || !template) { await editTelegramMessage(chatId, messageId, "❌ Topilmadi."); return; }
-        const checkedIn = await getCheckedInAttendees(eventId);
+        const { checkedIn, pending } = await getCertificateRecipients(eventId);
         if (checkedIn.length === 0) {
             await editTelegramMessage(chatId, messageId, `"${event.title}" tadbirida hali hech kim check-in qilmagan — faqat kelganlar sertifikat oladi.`);
             return;
         }
+        if (pending.length === 0) {
+            await editTelegramMessage(chatId, messageId, `"${event.title}" — hammaga sertifikat allaqachon yuborilgan ✅`);
+            return;
+        }
         await editTelegramMessage(chatId, messageId,
-            `"${event.title}" — check-in qilgan ${checkedIn.length} kishiga "${template.name}" sertifikati yuborilsinmi?\n\n` +
-            `(Faqat tadbirga kelib, tasdiqlangan ishtirokchilar hisobga olinadi.)`,
+            `"${event.title}" — ${pending.length} kishiga "${template.name}" sertifikati yuborilsinmi?\n\n` +
+            `(Faqat tadbirga kelib, tasdiqlangan va hali sertifikat olmagan ishtirokchilar hisobga olinadi.)`,
             { inline_keyboard: [
                 [{ text: '✅ Ha, yuborish', callback_data: `cert:send:${eventId}:${templateId}` }],
                 [{ text: '❌ Bekor qilish', callback_data: 'cert:cancel' }]
@@ -6095,49 +6194,51 @@ async function handleCertCallback(chatId, messageId, data) {
 
         let registrationQuestions = [];
         try { registrationQuestions = event.registration_questions ? JSON.parse(event.registration_questions) : []; } catch (e) {}
-        const checkedIn = await getCheckedInAttendees(eventId);
+        // Only people who have no certificate yet: running this twice never sends duplicates, and it can be
+        // run again later for people who were scanned in after the first batch.
+        const { checkedIn, pending } = await getCertificateRecipients(eventId);
+        const skipped = checkedIn.length - pending.length;
 
-        await editTelegramMessage(chatId, messageId, `⏳ ${checkedIn.length} ta sertifikat tayyorlanmoqda...`);
+        await editTelegramMessage(chatId, messageId, `⏳ ${pending.length} ta sertifikat tayyorlanmoqda...`);
+
+        const emailHtml = (recipientName, verifyUrl) =>
+            `<div style="font-family:sans-serif; max-width:420px; margin:0 auto; padding:2rem; background:#FAF7F2;">
+                <h2 style="color:#2D1B69;">BirMillat</h2>
+                <p style="color:#1A1625; font-size:16px;">Tabriklaymiz, ${escapeHtmlForTelegram(recipientName)}!</p>
+                <p style="color:#6B6478; font-size:14px;">"${escapeHtmlForTelegram(event.title)}" tadbirida ishtirok etganingiz uchun sertifikatingiz ilova qilingan.</p>
+                <p style="color:#6B6478; font-size:13px;">Haqiqiyligini tekshirish: <a href="${verifyUrl}" style="color:#2D1B69;">${verifyUrl}</a></p>
+            </div>`;
 
         let viaTelegram = 0, viaEmail = 0, viaPush = 0, failed = 0;
-        for (const attendee of checkedIn) {
+        for (const attendee of pending) {
             try {
                 const recipientName = pickCertificateRecipientName(attendee, registrationQuestions);
-                const buffer = await generateCertificateImage(template.image_url, recipientName, template.name_x_pct, template.name_y_pct);
+                const code = await uniqueCertificateCode();
+                const verifyUrl = `${SITE_URL}/sertifikat/${code}`;
+                const buffer = await generateCertificateImage(template.image_url, recipientName, template.name_x_pct, template.name_y_pct, code);
                 const uploadResult = await uploadImage(buffer);
                 if (!uploadResult.ok) throw new Error(uploadResult.error);
 
-                // Respect what the attendee chose on the event page. If they
-                // never chose (or their chosen channel is no longer usable —
-                // e.g. they picked Telegram then unlinked it), fall back to
-                // whichever channel is actually available, then push as a
-                // last resort so nobody who checked in goes without a notice.
+                // Respect what the attendee chose on the event page. If they never chose (or their chosen
+                // channel is no longer usable - e.g. they picked Telegram then unlinked it), fall back to
+                // whichever channel is actually available, then push as a last resort so nobody who checked
+                // in goes without a notice.
                 const wantsEmail = attendee.certificate_delivery === 'email' && attendee.email;
                 const wantsTelegram = attendee.certificate_delivery === 'telegram' && attendee.telegram_chat_id;
                 let deliveredVia;
 
                 if (wantsEmail) {
-                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`,
-                        `<div style="font-family:sans-serif; max-width:420px; margin:0 auto; padding:2rem; background:#FAF7F2;">
-                            <h2 style="color:#2D1B69;">BirMillat</h2>
-                            <p style="color:#1A1625; font-size:16px;">Tabriklaymiz, ${recipientName}!</p>
-                            <p style="color:#6B6478; font-size:14px;">"${event.title}" tadbirida ishtirok etganingiz uchun sertifikatingiz ilova qilingan.</p>
-                        </div>`,
+                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`, emailHtml(recipientName, verifyUrl),
                         [{ filename: 'sertifikat.png', content: buffer.toString('base64') }]);
                     deliveredVia = 'email';
                     viaEmail++;
                 } else if (wantsTelegram || attendee.telegram_chat_id) {
                     await sendTelegramPhotoTo(attendee.telegram_chat_id, buffer, 'certificate.png',
-                        `🎓 Tabriklaymiz, ${recipientName}!\n\n"${event.title}" tadbirida ishtirok etganingiz uchun sertifikatingiz tayyor.`);
+                        `🎓 Tabriklaymiz, ${recipientName}!\n\n"${event.title}" tadbirida ishtirok etganingiz uchun sertifikatingiz tayyor.\n\n🔎 Haqiqiyligini tekshirish: ${verifyUrl}`);
                     deliveredVia = 'telegram';
                     viaTelegram++;
                 } else if (attendee.email) {
-                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`,
-                        `<div style="font-family:sans-serif; max-width:420px; margin:0 auto; padding:2rem; background:#FAF7F2;">
-                            <h2 style="color:#2D1B69;">BirMillat</h2>
-                            <p style="color:#1A1625; font-size:16px;">Tabriklaymiz, ${recipientName}!</p>
-                            <p style="color:#6B6478; font-size:14px;">"${event.title}" tadbirida ishtirok etganingiz uchun sertifikatingiz ilova qilingan.</p>
-                        </div>`,
+                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`, emailHtml(recipientName, verifyUrl),
                         [{ filename: 'sertifikat.png', content: buffer.toString('base64') }]);
                     deliveredVia = 'email';
                     viaEmail++;
@@ -6145,7 +6246,7 @@ async function handleCertCallback(chatId, messageId, data) {
                     notifyUser(attendee.id, {
                         type: 'certificate',
                         content: `🎓 "${event.title}" tadbiri uchun sertifikatingiz tayyor!`,
-                        link: uploadResult.url,
+                        link: '/certificates',
                         pushTitle: 'Sertifikat tayyor!'
                     });
                     deliveredVia = 'push';
@@ -6154,7 +6255,7 @@ async function handleCertCallback(chatId, messageId, data) {
 
                 await recordCertificate({
                     eventId: event.id, userId: attendee.id, templateId: template.id,
-                    recipientName, imageUrl: uploadResult.url, deliveredVia
+                    recipientName, imageUrl: uploadResult.url, deliveredVia, code
                 });
             } catch (e) {
                 console.error('Certificate generation/send failed for attendee', attendee.id, e);
@@ -6164,6 +6265,7 @@ async function handleCertCallback(chatId, messageId, data) {
 
         await sendTelegramMessageTo(chatId,
             `✅ Tayyor!\n\n📤 Telegram orqali: ${viaTelegram}\n📧 Email orqali: ${viaEmail}\n🔔 Push orqali: ${viaPush}` +
+            (skipped ? `\n⏭ Avval olgan (o'tkazib yuborildi): ${skipped}` : '') +
             (failed ? `\n❌ Xatolik: ${failed}` : ''));
     }
 }
@@ -6534,7 +6636,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 if (templates.length === 0) {
                     await sendTelegramMessageTo(fromChatId, "Hali birorta shablon yo'q. Avval /sertifikat_shablon orqali shablon yarating.");
                 } else {
-                    const pastEvents = await getPastEvents(null, 8);
+                    const pastEvents = await getStartedEvents(8);
                     if (pastEvents.length === 0) {
                         await sendTelegramMessageTo(fromChatId, "Hali o'tgan tadbirlar yo'q.");
                     } else {
@@ -7593,7 +7695,9 @@ app.get('/api/checkin/:token', async (req, res) => {
             eventDate: checkin.event_date,
             attendee: { username: checkin.username, name: checkin.name, photoUrl: checkin.photo_url },
             checkedInAt: checkin.checked_in_at,
-            canCheckIn: isManager
+            isManager,
+            windowClosed: isEventOver({ event_date: checkin.event_date }),
+            canCheckIn: isManager && !isEventOver({ event_date: checkin.event_date })
         });
     } catch (err) {
         console.error('api/checkin/:token GET error:', err);
@@ -7619,6 +7723,10 @@ app.post('/api/checkin/:token', async (req, res) => {
             });
         }
 
+        if (isEventOver({ event_date: checkin.event_date })) {
+            return res.status(403).json({ error: "Tadbirdan 24 soat o'tgan - kirishni qayd etib bo'lmaydi", windowClosed: true });
+        }
+
         await markCheckinAsUsed(req.params.token, req.session.userId);
         res.json({
             success: true,
@@ -7628,6 +7736,88 @@ app.post('/api/checkin/:token', async (req, res) => {
     } catch (err) {
         console.error('api/checkin/:token POST error:', err);
         res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// ---------- Certificates: my list, download, public verification ----------
+app.get('/api/my-certificates', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        const rows = await getCertificatesForUser(req.session.userId);
+        res.json(rows.map(c => ({
+            code: c.code,
+            recipientName: c.recipient_name,
+            eventId: c.event_id,
+            eventTitle: c.event_title,
+            eventDate: c.event_date,
+            issuedAt: c.created_at,
+            imageUrl: c.image_url,
+            verifyUrl: `${SITE_URL}/sertifikat/${c.code}`
+        })));
+    } catch (err) {
+        console.error('api/my-certificates error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Streams the image back as a real file download (the image itself lives on another domain, where the
+// browser would just open it). Only the certificate's owner can use it.
+app.get('/api/certificates/:code/download', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const code = normalizeCertificateCode(req.params.code);
+        const cert = code ? await getCertificateByCode(code) : null;
+        if (!cert || Number(cert.user_id) !== Number(req.session.userId)) return res.status(404).json({ error: 'Topilmadi' });
+        const upstream = await fetch(cert.image_url);
+        if (!upstream.ok) return res.status(502).json({ error: 'Rasmni yuklab bo\u2018lmadi' });
+        const buffer = Buffer.from(await upstream.arrayBuffer());
+        res.set({
+            'Content-Type': upstream.headers.get('content-type') || 'image/png',
+            'Content-Disposition': `attachment; filename="BirMillat-${cert.code}.png"`,
+            'Cache-Control': 'private, no-store'
+        });
+        res.send(buffer);
+    } catch (err) {
+        console.error('api/certificates/:code/download error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Public: anyone holding a certificate ID can confirm it is genuine. IDs are unguessable (31^8) and
+// lookups are rate-limited, so this can't be used to browse or enumerate people.
+const verifyHits = new Map();
+function verifyRateOk(key) {
+    const now = Date.now(), windowMs = 10 * 60 * 1000;
+    const list = (verifyHits.get(key) || []).filter(t => now - t < windowMs);
+    if (list.length >= 30) { verifyHits.set(key, list); return false; }
+    list.push(now); verifyHits.set(key, list);
+    return true;
+}
+setInterval(() => { const now = Date.now(); for (const [k, v] of verifyHits) if (!v.some(t => now - t < 600000)) verifyHits.delete(k); }, 600000).unref();
+
+app.get('/api/verify-certificate/:code', async (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' });
+    try {
+        if (!verifyRateOk(req.headers['cf-connecting-ip'] || req.ip)) {
+            return res.status(429).json({ valid: false, error: "Juda ko'p urinish. Birozdan so'ng qayta urinib ko'ring." });
+        }
+        const code = normalizeCertificateCode(req.params.code);
+        if (!code) return res.status(400).json({ valid: false, error: "Kod noto'g'ri formatda. Masalan: BM-7K3QX9WD" });
+        const cert = await getCertificateByCode(code);
+        if (!cert) return res.status(404).json({ valid: false });
+        res.json({
+            valid: true,
+            code: cert.code,
+            recipientName: cert.recipient_name,
+            eventTitle: cert.event_title,
+            eventDate: cert.event_date,
+            issuedAt: cert.created_at,
+            imageUrl: cert.image_url
+        });
+    } catch (err) {
+        console.error('api/verify-certificate error:', err);
+        res.status(500).json({ valid: false, error: 'Server error' });
     }
 });
 
