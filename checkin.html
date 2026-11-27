@@ -151,6 +151,15 @@ body { font-family: 'Inter', sans-serif; }
                     return;
                 }
 
+                if (data.windowClosed && data.isManager) {
+                    card.innerHTML = `
+                        <div class="pass-icon neutral"><i class="fas fa-clock"></i></div>
+                        <h1>Skanerlash yopilgan</h1>
+                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username} · ${data.eventTitle}</div></div>
+                        <p>Tadbir boshlanganidan 24 soatdan ko'proq vaqt o'tgan, shuning uchun kirishni qayd etib bo'lmaydi.</p>`;
+                    return;
+                }
+
                 if (data.canCheckIn) {
                     card.innerHTML = `
                         <div class="pass-icon neutral"><i class="fas fa-ticket"></i></div>
