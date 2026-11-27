@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<script src="/theme.js"></script>
+<meta charset="UTF-8">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/favicon.png">
+<meta name="theme-color" content="#2D1B69">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BirMillat">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BirMillat – Mening sertifikatlarim</title>
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="/style.css">
+<script src="/interactions.js" defer></script>
+<style>
+body { font-family: 'Inter', sans-serif; }
+.cert-shell { max-width: 880px; margin: 0 auto; padding: 2.5rem 1.5rem 3.5rem; }
+.cert-shell h1 { font: 800 1.9rem/1.2 'Sora', sans-serif; color: var(--color-primary); display: flex; gap: .6rem; align-items: center; margin: 0 0 .4rem; }
+.cert-shell h1 i { color: var(--color-accent); }
+.cert-sub { color: var(--color-text-muted); margin: 0 0 1.8rem; line-height: 1.6; }
+.cert-list { display: grid; gap: 1.2rem; }
+.cert-card { display: grid; grid-template-columns: 280px 1fr; gap: 1.4rem; padding: 1rem; align-items: center; }
+.cert-thumb { display: block; border-radius: 14px; overflow: hidden; border: 1px solid var(--color-border); background: var(--color-bg); }
+.cert-thumb img { display: block; width: 100%; height: auto; }
+.cert-body h2 { font: 700 1.15rem/1.3 'Sora', sans-serif; margin: 0 0 .4rem; color: var(--color-text); }
+.cert-meta { color: var(--color-text-muted); font-size: .9rem; line-height: 1.7; }
+.cert-code { display: inline-block; margin-top: .7rem; padding: .3rem .7rem; border-radius: 10px; background: var(--color-bg); border: 1px dashed var(--color-border); font: 700 .85rem 'Inter', sans-serif; letter-spacing: .04em; color: var(--color-text); }
+.cert-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
+.cert-btn { display: inline-flex; align-items: center; gap: .5rem; padding: .7rem 1.1rem; border-radius: 14px; font: 700 .9rem 'Sora', sans-serif; cursor: pointer; text-decoration: none; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text); transition: transform .12s ease, border-color .12s ease; }
+.cert-btn:hover { transform: translateY(-1px); border-color: var(--color-primary); }
+.cert-btn.primary { background: #FF6B5B; border-color: #FF6B5B; color: #1A1625; }
+.cert-empty { text-align: center; padding: 2.5rem 1.2rem; color: var(--color-text-muted); line-height: 1.7; }
+.cert-empty i { font-size: 2.4rem; color: var(--color-border); display: block; margin-bottom: .8rem; }
+.cert-empty a { color: var(--color-primary); font-weight: 700; }
+@media (max-width: 640px) { .cert-card { grid-template-columns: 1fr; } .cert-shell { padding: 1.8rem 1.1rem 3rem; } }
+@media (prefers-reduced-motion: reduce) { .cert-btn { transition: none; } .cert-btn:hover { transform: none; } }
+</style>
+</head>
+
+<body>
+    <nav class="navbar">
+        <a href="/home" class="logo"><svg width="160" height="45" viewBox="0 0 320 90" xmlns="http://www.w3.org/2000/svg" style="display:block;">
+      <g transform="translate(45,45)">
+        <g transform="rotate(-18)"><ellipse cx="-10" cy="0" rx="20" ry="36" fill="none" stroke="#2D1B69" stroke-width="10"/></g>
+        <g transform="rotate(18)"><ellipse cx="10" cy="0" rx="20" ry="36" fill="none" stroke="#FF6B5B" stroke-width="10"/></g>
+        <g transform="rotate(-18)"><path d="M -30 0 A 20 36 0 0 1 11 0" fill="none" stroke="#2D1B69" stroke-width="10" stroke-linecap="round"/></g>
+      </g>
+      <text x="95" y="53" font-size="34" font-weight="700" fill="#2D1B69" font-family="Sora, -apple-system, sans-serif">Bir<tspan fill="#FF6B5B">Millat</tspan></text>
+    </svg></a>
+        <button class="nav-toggle" id="navToggle" aria-label="Menyu"><i class="fas fa-bars"></i></button>
+        <div class="nav-links" id="navLinks">
+            <button class="sidebar-close" id="sidebarClose" aria-label="Yopish"><i class="fas fa-xmark"></i></button>
+            <a href="/home"><i class="fas fa-house"></i> <span data-i18n="nav.home">Bosh sahifa</span></a>
+            <a href="/events"><i class="fas fa-calendar-days"></i> <span data-i18n="nav.events">Tadbirlar</span></a>
+        </div>
+        <div class="lang-switcher">
+            <button class="lang-switcher-btn" type="button" aria-label="Tilni tanlang"><i class="fas fa-globe lang-globe"></i><span class="lang-switcher-label">UZ</span><i class="fas fa-chevron-down lang-chev"></i></button>
+            <div class="lang-switcher-panel">
+                <button class="lang-option" data-lang="uz" type="button">O'zbek</button>
+                <button class="lang-option" data-lang="qq" type="button">Qaraqalpaqsha</button>
+                <button class="lang-option" data-lang="ru" type="button">Русский</button>
+                <button class="lang-option" data-lang="en" type="button">English</button>
+            </div>
+        </div>
+        <button class="theme-toggle" id="themeToggle" aria-label="Mavzuni almashtirish"><i class="fas fa-moon"></i></button>
+</nav>
+<div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <div class="cert-shell reveal">
+        <h1><i class="fas fa-award"></i> Mening sertifikatlarim</h1>
+        <p class="cert-sub">BirMillat tadbirlarida qatnashganingiz uchun olgan sertifikatlar. Har birining o'z ID raqami bor, uni boshqalar <a href="/sertifikat" style="color:var(--color-primary); font-weight:700;">tekshirish sahifasida</a> tasdiqlay oladi.</p>
+        <div class="cert-list" id="certList"><p style="color:var(--color-text-muted);">Yuklanmoqda...</p></div>
+    </div>
+
+    <script>
+        function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+        function fmt(ms) { const d = new Date(Number(ms)); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear(); }
+
+        async function copyText(text, btn) {
+            const label = btn.innerHTML;
+            try { await navigator.clipboard.writeText(text); btn.innerHTML = '<i class="fas fa-check"></i> Nusxalandi'; }
+            catch (e) { window.prompt('Havolani nusxalang:', text); }
+            setTimeout(() => { btn.innerHTML = label; }, 1800);
+        }
+
+        async function load() {
+            const list = document.getElementById('certList');
+            try {
+                const res = await fetch('/api/my-certificates');
+                if (res.status === 401) { window.location.href = '/login'; return; }
+                if (!res.ok) throw new Error('failed');
+                const items = await res.json();
+                if (items.length === 0) {
+                    list.innerHTML = `<div class="cert-empty card"><i class="fas fa-award"></i>Hozircha sertifikatingiz yo'q.<br>Tadbirlarda qatnashing va kirishda QR kodingizni skanerlating - sertifikat tadbirdan keyin yuboriladi.<br><br><a href="/events">Tadbirlarni ko'rish</a></div>`;
+                    return;
+                }
+                list.innerHTML = items.map(c => `
+                    <article class="cert-card card">
+                        <a class="cert-thumb" href="${esc(c.imageUrl)}" target="_blank" rel="noopener"><img src="${esc(c.imageUrl)}" alt="Sertifikat: ${esc(c.eventTitle)}" loading="lazy"></a>
+                        <div class="cert-body">
+                            <h2>${esc(c.eventTitle)}</h2>
+                            <div class="cert-meta">Tadbir sanasi: ${fmt(c.eventDate)}<br>Berilgan sana: ${fmt(c.issuedAt)}</div>
+                            <span class="cert-code">ID: ${esc(c.code)}</span>
+                            <div class="cert-actions">
+                                <a class="cert-btn primary" href="/api/certificates/${encodeURIComponent(c.code)}/download"><i class="fas fa-download"></i> Yuklab olish</a>
+                                <button class="cert-btn" type="button" data-link="${esc(c.verifyUrl)}"><i class="fas fa-link"></i> Tekshiruv havolasi</button>
+                            </div>
+                        </div>
+                    </article>`).join('');
+                list.querySelectorAll('[data-link]').forEach(b => b.addEventListener('click', () => copyText(b.dataset.link, b)));
+            } catch (e) {
+                list.innerHTML = `<div class="cert-empty card">Yuklab bo'lmadi. Sahifani qaytadan yuklang.</div>`;
+            }
+        }
+        load();
+    </script>
+</body>
+</html>
