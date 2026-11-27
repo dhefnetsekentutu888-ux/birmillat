@@ -494,6 +494,10 @@ body { font-family: 'Inter', sans-serif; }
                 </a>`;
         }
 
+        // An event stays "current" for 24 hours after it starts: the ticket QR stays visible and organizers can
+        // keep scanning. Registration still closes at the start time. (Same rule as EVENT_LIVE_WINDOW_MS on the server.)
+        const EVENT_LIVE_WINDOW = 24 * 60 * 60 * 1000;
+
         function renderCertificateDeliveryChoice(event) {
             if (!event.myCheckin) return '';
             const pref = event.myCertPreference;
@@ -518,8 +522,9 @@ body { font-family: 'Inter', sans-serif; }
         }
 
         function renderUpcomingActions(event) {
-            const isPastEvent = event.event_date < Date.now();
-            if (isPastEvent) return '';
+            const started = event.event_date < Date.now();
+            const isOver = event.event_date + EVENT_LIVE_WINDOW < Date.now();
+            if (isOver) return '';
 
             if (event.myCheckin) {
                 const isCheckedIn = event.myCheckin.status === 'checked_in';
@@ -534,6 +539,7 @@ body { font-family: 'Inter', sans-serif; }
                     </div>`;
             }
 
+            if (started) return ''; // no new registrations once it has begun; existing tickets above stay valid
             const attendeeCount = (event.attendees || []).length;
             const isFull = event.capacity && attendeeCount >= event.capacity;
             if (isFull) {
@@ -547,11 +553,13 @@ body { font-family: 'Inter', sans-serif; }
 
         function renderManagementSection(event) {
             if (!event.isManager) return '';
-            const isPastEvent = event.event_date < Date.now();
-            const scanBtn = isPastEvent ? '' : `
+            const isPastEvent = event.event_date < Date.now(); // started: reminders and edit/cancel stay tied to the start time
+            const scanClosed = event.event_date + EVENT_LIVE_WINDOW < Date.now();
+            const scanBtn = scanClosed ? '' : `
                 <a href="/events/${event.id}/scan" class="scan-btn btn-zoom">
                     <i class="fas fa-qrcode"></i> Chiptalarni skanerlash
-                </a>`;
+                </a>
+                ${isPastEvent ? '<p style="text-align:center; font-size:0.82rem; color:var(--color-text-muted); margin:0.5rem 0 0;">Skanerlash tadbir boshlanganidan keyin 24 soat davomida ochiq.</p>' : ''}`;
             const coordRows = (event.coordinators || []).map(c => `
                 <div class="coord-row">
                     <span class="mini-avatar">${c.photoUrl ? `<img src="${c.photoUrl}" alt="">` : initials(c.name || c.username)}</span>
@@ -1213,7 +1221,8 @@ body { font-family: 'Inter', sans-serif; }
                 }
                 const event = await res.json();
                 currentEvent = event;
-                const isPastEvent = event.event_date < Date.now();
+                const hasStarted = event.event_date < Date.now();
+                const isPastEvent = event.event_date + EVENT_LIVE_WINDOW < Date.now(); // counts as a "previous" event only after the 24h window
 
                 let teamPosts = [], reviews = [];
                 if (isPastEvent) {
@@ -1274,7 +1283,7 @@ body { font-family: 'Inter', sans-serif; }
                     ${isPastEvent ? infoSection : ''}
                     ${renderUpcomingActions(event)}
                     ${renderCertificateDeliveryChoice(event)}
-                    ${event.isCreator && !isPastEvent ? `<a href="/events/${event.id}/edit" class="back-link" style="justify-content:center; margin-top:0.5rem;"><i class="fas fa-pen"></i> Tadbirni tahrirlash</a>` : ''}
+                    ${event.isCreator && !hasStarted ? `<a href="/events/${event.id}/edit" class="back-link" style="justify-content:center; margin-top:0.5rem;"><i class="fas fa-pen"></i> Tadbirni tahrirlash</a>` : ''}
                 `;
 
                 wireInteractions(event);
