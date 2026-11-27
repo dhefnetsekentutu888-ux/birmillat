@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<script src="/theme.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sertifikatni tekshirish | BirMillat</title>
+<meta name="robots" content="noindex">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/favicon.png">
+<meta name="theme-color" content="#2D1B69">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BirMillat">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="/style.css">
+<script src="/interactions.js" defer></script>
+<style>
+body { font-family: 'Inter', sans-serif; }
+.v-shell { max-width: 640px; margin: 0 auto; padding: 2.5rem 1.5rem 3.5rem; }
+.v-card { padding: 1.8rem 1.6rem; }
+.v-card h1 { font: 800 1.6rem/1.25 'Sora', sans-serif; color: var(--color-primary); margin: 0 0 .5rem; display: flex; gap: .6rem; align-items: center; }
+.v-card h1 i { color: var(--color-accent); }
+.v-sub { color: var(--color-text-muted); line-height: 1.6; margin: 0 0 1.2rem; }
+.v-row { display: flex; gap: .6rem; flex-wrap: wrap; }
+.v-row input { flex: 1 1 200px; padding: .85rem 1rem; border-radius: 14px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text); font: 600 1rem 'Inter', sans-serif; letter-spacing: .04em; text-transform: uppercase; }
+.v-row input:focus { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+.v-row button { padding: .85rem 1.4rem; border-radius: 14px; border: 0; background: #FF6B5B; color: #1A1625; font: 700 .95rem 'Sora', sans-serif; cursor: pointer; }
+.v-result { margin-top: 1.4rem; }
+.v-badge { display: flex; gap: .8rem; align-items: center; padding: 1rem 1.1rem; border-radius: 16px; font: 700 1.05rem 'Sora', sans-serif; }
+.v-badge i { font-size: 1.6rem; }
+.v-badge.ok { background: var(--color-success-bg); color: var(--color-success); border: 1px solid var(--color-success); }
+.v-badge.bad { background: var(--color-error-bg); color: var(--color-error); border: 1px solid var(--color-error); }
+.v-details { margin: 1.2rem 0 0; display: grid; gap: .7rem; }
+.v-details div { display: flex; justify-content: space-between; gap: 1rem; padding-bottom: .7rem; border-bottom: 1px solid var(--color-border); }
+.v-details dt { color: var(--color-text-muted); font-size: .9rem; }
+.v-details dd { margin: 0; font-weight: 700; color: var(--color-text); text-align: right; word-break: break-word; }
+.v-preview { margin-top: 1.2rem; border-radius: 14px; overflow: hidden; border: 1px solid var(--color-border); }
+.v-preview img { display: block; width: 100%; height: auto; }
+.v-hint { margin-top: .8rem; color: var(--color-text-muted); font-size: .9rem; line-height: 1.6; }
+@media (max-width: 520px) { .v-details div { flex-direction: column; gap: .15rem; } .v-details dd { text-align: left; } }
+</style>
+</head>
+
+<body>
+    <nav class="navbar">
+        <a href="/" class="logo"><svg width="160" height="45" viewBox="0 0 320 90" xmlns="http://www.w3.org/2000/svg" style="display:block;">
+      <g transform="translate(45,45)">
+        <g transform="rotate(-18)"><ellipse cx="-10" cy="0" rx="20" ry="36" fill="none" stroke="#2D1B69" stroke-width="10"/></g>
+        <g transform="rotate(18)"><ellipse cx="10" cy="0" rx="20" ry="36" fill="none" stroke="#FF6B5B" stroke-width="10"/></g>
+        <g transform="rotate(-18)"><path d="M -30 0 A 20 36 0 0 1 11 0" fill="none" stroke="#2D1B69" stroke-width="10" stroke-linecap="round"/></g>
+      </g>
+      <text x="95" y="53" font-size="34" font-weight="700" fill="#2D1B69" font-family="Sora, -apple-system, sans-serif">Bir<tspan fill="#FF6B5B">Millat</tspan></text>
+    </svg></a>
+        <button class="nav-toggle" id="navToggle" aria-label="Menyu"><i class="fas fa-bars"></i></button>
+        <div class="nav-links" id="navLinks">
+            <button class="sidebar-close" id="sidebarClose" aria-label="Yopish"><i class="fas fa-xmark"></i></button>
+            <a href="/events">Tadbirlar</a>
+            <a href="/volunteer">Volontyorlik</a>
+            <a href="/birmillaters"><i class="fas fa-users"></i> <span>BirMillaters</span></a>
+            <a href="/founders.html">Ijtimoiy tarmoq</a>
+            <a href="/login">Kirish</a>
+            <a href="/register" class="btn btn-primary btn-zoom" style="padding:0.5rem 1.15rem;">Ro'yxatdan o'tish</a>
+        </div>
+        <div class="lang-switcher">
+            <button class="lang-switcher-btn" type="button" aria-label="Tilni tanlang"><i class="fas fa-globe lang-globe"></i><span class="lang-switcher-label">UZ</span><i class="fas fa-chevron-down lang-chev"></i></button>
+            <div class="lang-switcher-panel">
+                <button class="lang-option" data-lang="uz" type="button">O'zbek</button>
+                <button class="lang-option" data-lang="qq" type="button">Qaraqalpaqsha</button>
+                <button class="lang-option" data-lang="ru" type="button">Русский</button>
+                <button class="lang-option" data-lang="en" type="button">English</button>
+            </div>
+        </div>
+        <button class="theme-toggle" id="themeToggle" aria-label="Mavzuni almashtirish"><i class="fas fa-moon"></i></button>
+</nav>
+<div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <div class="v-shell reveal">
+        <div class="v-card card">
+            <h1><i class="fas fa-shield-halved"></i> Sertifikatni tekshirish</h1>
+            <p class="v-sub">Sertifikatdagi ID raqamini kiriting (masalan, <b>BM-7K3QX9WD</b>) va u BirMillat tomonidan berilganini tasdiqlang.</p>
+            <div class="v-row">
+                <input type="text" id="vCode" placeholder="BM-XXXXXXXX" maxlength="16" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Sertifikat ID">
+                <button type="button" id="vBtn">Tekshirish</button>
+            </div>
+            <div class="v-result" id="vResult" aria-live="polite"></div>
+        </div>
+    </div>
+
+    <script>
+        function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+        function fmt(ms) { const d = new Date(Number(ms)); return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear(); }
+        const input = document.getElementById('vCode'), out = document.getElementById('vResult'), btn = document.getElementById('vBtn');
+
+        async function check(code, pushUrl) {
+            code = String(code || '').trim();
+            if (!code) { out.innerHTML = ''; return; }
+            btn.disabled = true;
+            out.innerHTML = '<p class="v-hint">Tekshirilmoqda...</p>';
+            try {
+                const res = await fetch('/api/verify-certificate/' + encodeURIComponent(code));
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.valid) {
+                    if (pushUrl) history.replaceState(null, '', '/sertifikat/' + encodeURIComponent(data.code));
+                    input.value = data.code;
+                    out.innerHTML = `
+                        <div class="v-badge ok"><i class="fas fa-circle-check"></i> Haqiqiy sertifikat</div>
+                        <dl class="v-details">
+                            <div><dt>Ism</dt><dd>${esc(data.recipientName)}</dd></div>
+                            <div><dt>Tadbir</dt><dd>${esc(data.eventTitle)}</dd></div>
+                            <div><dt>Tadbir sanasi</dt><dd>${fmt(data.eventDate)}</dd></div>
+                            <div><dt>Berilgan sana</dt><dd>${fmt(data.issuedAt)}</dd></div>
+                            <div><dt>ID</dt><dd>${esc(data.code)}</dd></div>
+                        </dl>
+                        <div class="v-preview"><img src="${esc(data.imageUrl)}" alt="Sertifikat" loading="lazy"></div>`;
+                } else if (res.status === 404) {
+                    out.innerHTML = `<div class="v-badge bad"><i class="fas fa-circle-xmark"></i> Bunday sertifikat topilmadi</div>
+                        <p class="v-hint">ID ni tekshirib, qaytadan urinib ko'ring. Agar ID to'g'ri bo'lsa-yu, sertifikat topilmasa, u BirMillat tomonidan berilmagan bo'lishi mumkin.</p>`;
+                } else {
+                    out.innerHTML = `<div class="v-badge bad"><i class="fas fa-triangle-exclamation"></i> ${esc(data.error || 'Tekshirib bo\'lmadi')}</div>`;
+                }
+            } catch (e) {
+                out.innerHTML = `<div class="v-badge bad"><i class="fas fa-triangle-exclamation"></i> Internet bilan muammo. Qayta urinib ko'ring.</div>`;
+            }
+            btn.disabled = false;
+        }
+
+        btn.addEventListener('click', () => check(input.value, true));
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') check(input.value, true); });
+        const fromUrl = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+        if (fromUrl) { input.value = fromUrl.toUpperCase(); check(fromUrl, false); }
+    </script>
+</body>
+</html>
