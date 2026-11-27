@@ -152,6 +152,10 @@ body { font-family: 'Inter', sans-serif; }
                 const res = await fetch(`/api/checkin/${token}`, { method: 'POST' });
                 const data = await res.json();
                 if (!res.ok) {
+                    if (data.windowClosed) {
+                        showResult('err', 'fa-clock', tr('scan.closed', "Skanerlash yopilgan"), data.error);
+                        return;
+                    }
                     showResult('err', 'fa-circle-xmark', tr('scan.invalid', "Chipta yaroqsiz"), data.error || tr('scan.invalid_sub', "Bu chipta topilmadi yoki noto'g'ri"));
                     return;
                 }
@@ -198,6 +202,12 @@ body { font-family: 'Inter', sans-serif; }
                 if (!event.isManager) {
                     root.innerHTML = `<div class="denied-note"><i class="fas fa-lock" style="font-size:2rem; display:block; margin-bottom:0.8rem; color:var(--color-border);"></i><span data-i18n="scan.managers_only">Bu sahifa faqat tadbir tashkilotchilari uchun.</span></div>`;
                     rf();
+                    return;
+                }
+
+                if (event.event_date + 24 * 60 * 60 * 1000 < Date.now()) {
+                    root.innerHTML = `<a href="/events/${event.id}" class="back-link"><i class="fas fa-arrow-left"></i> ${event.title}</a>
+                        <div class="denied-note"><i class="fas fa-clock" style="font-size:2rem; display:block; margin-bottom:0.8rem; color:var(--color-border);"></i>Tadbir boshlanganidan 24 soatdan ko'proq vaqt o'tgan, shuning uchun skanerlash yopilgan.</div>`;
                     return;
                 }
 
