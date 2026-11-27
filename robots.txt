@@ -7,7 +7,39 @@ Disallow: /recommend
 Disallow: /communities
 Disallow: /search
 Disallow: /messages
+Disallow: /profileUser-agent: *
+Allow: /
+
+# Pages that need a login (they just redirect to /login) and private profiles
+Disallow: /home
+Disallow: /recommend
+Disallow: /communities
+Disallow: /search
+Disallow: /messages
 Disallow: /profile
+Disallow: /u/
+
+# Forms and one-time action links
+Disallow: /events/create
+Disallow: /events/*/edit
+Disallow: /events/*/scan
+Disallow: /articles/create
+Disallow: /volunteer/create
+Disallow: /checkin/
+Disallow: /certificates
+Disallow: /sertifikat
+Disallow: /admin/
+Disallow: /logout
+Disallow: /verify
+Disallow: /forgot-password
+
+# /api/ is deliberately NOT blocked: public pages (events, BirMillaters, articles)
+# load their content from it, and Google needs it to see the page content.
+
+Sitemap: https://birmillat.uz/sitemap.xml
+
+# Machine-readable summary of what BirMillat is, for AI systems and crawlers:
+# https://birmillat.uz/llms.txt (see https://llmstxt.org)
 Disallow: /u/
 
 # Forms and one-time action links
