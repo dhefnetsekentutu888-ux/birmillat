@@ -141,6 +141,9 @@ async function initDb() {
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_certificates_event ON certificates (event_id)`);
     // Public verification code printed on every certificate (BM-XXXXXXXX). Old rows get one too.
     try { await db.execute(`ALTER TABLE certificates ADD COLUMN code TEXT`); } catch (e) {}
+    // Template text style: size as % of the image height (NULL = the old fixed-size style) and colour.
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN name_size_pct REAL`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN name_color TEXT`); } catch (e) {}
     await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_code ON certificates (code)`);
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_certificates_user ON certificates (user_id)`);
     try {
@@ -521,6 +524,8 @@ async function initDb() {
     // who registered but never showed up never gets a certificate at all,
     // regardless of this preference.
     try { await db.execute(`ALTER TABLE event_attendees ADD COLUMN certificate_delivery TEXT`); } catch (e) {}
+    // The full name a person typed when registering: this is what gets printed on their certificate.
+    try { await db.execute(`ALTER TABLE event_attendees ADD COLUMN full_name TEXT`); } catch (e) {}
 
     // ---------- Volunteer opportunities board ----------
     // Deliberately lighter-weight than events: no admin approval, posted and
@@ -1197,6 +1202,7 @@ const BOT_FAQ = [
     { id: 'communities', q: 'Jamoalarga qanday qo\'shilaman?', a: "<b>Jamoalar</b> bo'limida qiziqishingizga mos guruhni tanlab \"Qo'shilish\"ni bosing. O'z jamoangizni ham yaratishingiz mumkin." },
     { id: 'follow', q: 'Odamlarni qanday kuzataman?', a: "Birovning profiliga kirib \"Kuzatish\"ni bossangiz, so'rov yuboriladi. Ular qabul qilgach, kuzatuvchisiga aylanasiz — bu ikki tomonlama emas." },
     { id: 'notify', q: 'Bildirishnomalarni qanday sozlayman?', a: "Profil sahifangizdagi sozlamalarda push va Telegram bildirishnomalarini alohida yoqishingiz mumkin." },
+    { id: 'certificate', q: "Sertifikatimni qayerdan olaman?", a: "Telegram'ni hisobingizga ulagan bo'lsangiz, shu botda <b>🎓 Sertifikatlarim</b> tugmasini bosing yoki <b>/sertifikatlarim</b> deb yozing — sertifikatingiz istalgan vaqt, istagancha marta qayta yuboriladi. Saytda esa <b>Profil → Mening sertifikatlarim</b> bo'limidan yuklab olishingiz mumkin." },
     { id: 'support', q: 'Yordam kerak bo\'lsa nima qilaman?', a: "Shu botga xohlagan xabaringizni yozing — jamoamizga to'g'ridan-to'g'ri yetadi va tez orada javob berishadi." }
 ];
 
@@ -1205,6 +1211,7 @@ function botMainMenuKeyboard() {
         inline_keyboard: [
             [{ text: '❓ Tez-tez so\'raladigan savollar', callback_data: 'menu:faq' }],
             [{ text: '🔗 Hisobni ulash', callback_data: 'menu:link' }, { text: '🆘 Yordam so\'rash', callback_data: 'menu:help' }],
+            [{ text: '🎓 Sertifikatlarim', callback_data: 'menu:certs' }],
             [{ text: '🌐 Saytga o\'tish', url: SITE_URL }]
         ]
     };
@@ -1665,11 +1672,33 @@ function sanitizeRegistrationQuestions(input) {
     return cleaned;
 }
 
-async function joinEvent(eventId, userId, answers) {
+// ---------- Full name (printed on certificates) ----------
+// Required for every event registration. Plain Latin letters only: certificate images are drawn with a
+// bitmap font that has no Cyrillic. Karakalpak letters such as a-acute / g-acute / n-acute are folded to a / g / n.
+function normalizeFullName(raw) {
+    let s = String(raw == null ? '' : raw).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/\u0131/g, 'i').replace(/\u0130/g, 'I')
+        .replace(/[\u02bb\u02bc\u02b9\u2018\u2019\u2032\u0060\u00b4]/g, "'")
+        .replace(/\s+/g, ' ').trim();
+    if (!s) return { ok: false, error: "To'liq ism sharifingizni kiriting" };
+    if (s.length > 80) return { ok: false, error: "Ism juda uzun (80 belgidan oshmasin)" };
+    if (!/^[A-Za-z][A-Za-z' .\-]*$/.test(s)) return { ok: false, error: "Ismni lotin harflarida yozing (masalan: Aliyev Vali)" };
+    if (s.split(' ').filter(w => /[A-Za-z]{2,}/.test(w)).length < 2) {
+        return { ok: false, error: "Ism va familiyangizni to'liq yozing (kamida ikkita so'z)" };
+    }
+    // ALL CAPS or all lowercase gets tidied up; anything already mixed-case is left exactly as typed.
+    if (s === s.toLowerCase() || s === s.toUpperCase()) {
+        s = s.split(' ').map(w => w.split('-').map(p => p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p).join('-')).join(' ');
+    }
+    return { ok: true, value: s };
+}
+
+async function joinEvent(eventId, userId, answers, fullName) {
     return db.execute({
-        sql: `INSERT INTO event_attendees (event_id, user_id, joined_at, answers) VALUES (?, ?, ?, ?)
-              ON CONFLICT(event_id, user_id) DO UPDATE SET answers = excluded.answers`,
-        args: [eventId, userId, Date.now(), answers ? JSON.stringify(answers) : null]
+        sql: `INSERT INTO event_attendees (event_id, user_id, joined_at, answers, full_name) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT(event_id, user_id) DO UPDATE SET answers = excluded.answers,
+                  full_name = COALESCE(excluded.full_name, event_attendees.full_name)`,
+        args: [eventId, userId, Date.now(), answers ? JSON.stringify(answers) : null, fullName || null]
     });
 }
 
@@ -1682,7 +1711,7 @@ async function leaveEvent(eventId, userId) {
 
 async function getEventAttendees(eventId) {
     const result = await db.execute({
-        sql: `SELECT users.id, users.username, users.name, users.photo_url, event_attendees.answers FROM event_attendees
+        sql: `SELECT users.id, users.username, users.name, users.photo_url, event_attendees.answers, event_attendees.full_name FROM event_attendees
               JOIN users ON users.id = event_attendees.user_id
               WHERE event_attendees.event_id = ?
               ORDER BY event_attendees.joined_at ASC`,
@@ -1696,7 +1725,7 @@ async function getEventAttendees(eventId) {
 async function getCheckedInAttendees(eventId) {
     const result = await db.execute({
         sql: `SELECT users.id, users.username, users.name, users.photo_url, users.email, users.telegram_chat_id,
-                     event_attendees.answers, event_attendees.certificate_delivery
+                     event_attendees.answers, event_attendees.certificate_delivery, event_attendees.full_name
               FROM event_checkins
               JOIN users ON users.id = event_checkins.user_id
               LEFT JOIN event_attendees ON event_attendees.event_id = event_checkins.event_id AND event_attendees.user_id = event_checkins.user_id
@@ -5272,22 +5301,54 @@ async function downloadTelegramPhotoBuffer(fileId) {
 // config works regardless of the uploaded image's actual resolution. Falls
 // back to a smaller font automatically if the name is too wide for a large
 // one to fit without running off the edge.
-async function generateCertificateImage(templateImageUrl, recipientName, nameXPct, nameYPct, code) {
-    const image = await Jimp.read(templateImageUrl);
+// Plain fixed-size name: the original behaviour, and the fallback if the sized renderer ever fails.
+async function drawCertificateNameBasic(image, text, nameXPct, nameYPct, white) {
     const maxWidth = image.bitmap.width * 0.85;
-
-    let font = await Jimp.loadFont(Jimp.FONT_SANS_64_BLACK);
-    let textWidth = Jimp.measureText(font, recipientName);
+    let font = await Jimp.loadFont(white ? Jimp.FONT_SANS_64_WHITE : Jimp.FONT_SANS_64_BLACK);
+    let textWidth = Jimp.measureText(font, text);
     if (textWidth > maxWidth) {
-        font = await Jimp.loadFont(Jimp.FONT_SANS_32_BLACK);
-        textWidth = Jimp.measureText(font, recipientName);
+        font = await Jimp.loadFont(white ? Jimp.FONT_SANS_32_WHITE : Jimp.FONT_SANS_32_BLACK);
+        textWidth = Jimp.measureText(font, text);
     }
-    const textHeight = Jimp.measureTextHeight(font, recipientName, textWidth);
-
+    const textHeight = Jimp.measureTextHeight(font, text, textWidth);
     const x = Math.max(0, (image.bitmap.width * (nameXPct / 100)) - (textWidth / 2));
     const y = Math.max(0, (image.bitmap.height * (nameYPct / 100)) - (textHeight / 2));
+    image.print(font, x, y, text);
+}
 
-    image.print(font, x, y, recipientName);
+// Sized name: the text is drawn once with the biggest bitmap font on a transparent layer, then scaled so its
+// height is sizePct % of the certificate's height (so the same setting looks right on any template resolution),
+// and centred on the chosen point. A name that would run past 90 % of the width is shrunk to fit.
+async function drawCertificateNameSized(image, text, nameXPct, nameYPct, sizePct, white) {
+    const W = image.bitmap.width, H = image.bitmap.height;
+    const font = await Jimp.loadFont(white ? Jimp.FONT_SANS_128_WHITE : Jimp.FONT_SANS_128_BLACK);
+    const tw = Jimp.measureText(font, text);
+    const th = Jimp.measureTextHeight(font, text, tw + 100);
+    const pad = 24;
+    // The layer starts as fully transparent but already in the text colour, so scaling doesn't leave a grey halo.
+    const layer = new Jimp(tw + pad * 2, th + pad * 2, white ? 0xFFFFFF00 : 0x00000000);
+    layer.print(font, pad, pad, text);
+    let scale = (H * sizePct / 100) / th;
+    if (tw * scale > W * 0.9) scale = (W * 0.9) / tw;
+    const w = Math.max(1, Math.round(layer.bitmap.width * scale));
+    const h = Math.max(1, Math.round(layer.bitmap.height * scale));
+    layer.resize(w, h);
+    image.composite(layer, Math.round(W * nameXPct / 100 - w / 2), Math.round(H * nameYPct / 100 - h / 2));
+}
+
+// templateSource: an image URL or a Buffer. opts: { sizePct, color: 'black' | 'white' }
+async function generateCertificateImage(templateSource, recipientName, nameXPct, nameYPct, code, opts) {
+    const o = opts || {};
+    const image = await Jimp.read(templateSource);
+    const white = o.color === 'white';
+    const sizePct = Number(o.sizePct) > 0 ? Number(o.sizePct) : null;
+
+    let drawn = false;
+    if (sizePct) {
+        try { await drawCertificateNameSized(image, recipientName, nameXPct, nameYPct, sizePct, white); drawn = true; }
+        catch (e) { console.error('Sized certificate name failed, using the basic style instead:', e.message); }
+    }
+    if (!drawn) await drawCertificateNameBasic(image, recipientName, nameXPct, nameYPct, white);
 
     // Verification stamp at the bottom centre, on a translucent white pill so it stays readable on any
     // template colour: "ID: BM-XXXXXXXX | birmillat.uz/sertifikat".
@@ -5306,12 +5367,19 @@ async function generateCertificateImage(templateImageUrl, recipientName, nameXPc
     return image.getBufferAsync(Jimp.MIME_PNG);
 }
 
-async function createCertificateTemplate({ name, imageUrl, nameXPct, nameYPct }) {
+async function createCertificateTemplate({ name, imageUrl, nameXPct, nameYPct, nameSizePct, nameColor }) {
     const result = await db.execute({
-        sql: `INSERT INTO certificate_templates (name, image_url, name_x_pct, name_y_pct, created_at) VALUES (?, ?, ?, ?, ?)`,
-        args: [name, imageUrl, nameXPct, nameYPct, Date.now()]
+        sql: `INSERT INTO certificate_templates (name, image_url, name_x_pct, name_y_pct, name_size_pct, name_color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [name, imageUrl, nameXPct, nameYPct, nameSizePct || null, nameColor || 'black', Date.now()]
     });
     return Number(result.lastInsertRowid);
+}
+
+async function updateCertificateTemplate(id, { nameXPct, nameYPct, nameSizePct, nameColor }) {
+    await db.execute({
+        sql: `UPDATE certificate_templates SET name_x_pct = ?, name_y_pct = ?, name_size_pct = ?, name_color = ? WHERE id = ?`,
+        args: [nameXPct, nameYPct, nameSizePct || null, nameColor || 'black', id]
+    });
 }
 
 async function getCertificateTemplates() {
@@ -5999,20 +6067,117 @@ async function handleAdminPostDraftMessage(chatId, message) {
     return false;
 }
 
+// ---------- Users: get their own certificates (again and again) from the bot ----------
+// A person is identified by the Telegram chat their account is linked to, so only the owner can ever
+// receive a certificate. Nothing is "used up": the same file can be requested as often as needed
+// (a light per-chat limit just stops accidental spamming).
+const certResendHits = new Map();
+function certResendRateOk(chatId) {
+    const now = Date.now(), windowMs = 10 * 60 * 1000;
+    const list = (certResendHits.get(chatId) || []).filter(t => now - t < windowMs);
+    if (list.length >= 20) { certResendHits.set(chatId, list); return false; }
+    list.push(now); certResendHits.set(chatId, list);
+    return true;
+}
+function fmtCertDate(ms) {
+    const d = new Date(Number(ms));
+    return String(d.getDate()).padStart(2, '0') + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + d.getFullYear();
+}
+
+async function deliverUserCertificate(chatId, cert) {
+    if (!certResendRateOk(chatId)) {
+        await sendTelegramMessageTo(chatId, "⏳ Juda ko'p so'rov yubordingiz. Bir necha daqiqadan so'ng qayta urinib ko'ring.");
+        return;
+    }
+    try {
+        const imgRes = await fetch(cert.image_url);
+        if (!imgRes.ok) throw new Error('certificate image fetch failed: ' + imgRes.status);
+        const buffer = Buffer.from(await imgRes.arrayBuffer());
+        const result = await sendTelegramDocumentTo(chatId, buffer, `BirMillat-${cert.code || 'sertifikat'}.png`,
+            `🎓 <b>${escapeHtmlForTelegram(cert.event_title)}</b>\n${escapeHtmlForTelegram(cert.recipient_name)}\n` +
+            (cert.code ? `ID: <code>${cert.code}</code>\n🔎 ${SITE_URL}/sertifikat/${cert.code}` : ''));
+        if (!result.ok) throw new Error('telegram sendDocument failed: ' + JSON.stringify(result));
+    } catch (e) {
+        console.error('deliverUserCertificate failed:', e);
+        await sendTelegramMessageTo(chatId, "❌ Sertifikatni yuborib bo'lmadi. Birozdan so'ng qayta urinib ko'ring yoki shu yerga yozing — jamoamiz yordam beradi.");
+    }
+}
+
+async function sendUserCertificates(chatId) {
+    const user = await getUserByTelegramChatId(chatId);
+    if (!user) {
+        await sendTelegramMessageTo(chatId,
+            "🔗 Sertifikatlaringizni olish uchun avval Telegram'ni hisobingizga ulang.\n\nSaytdagi <b>Profil</b> sahifasiga o'ting va \"Telegram ulash\" tugmasini bosing — sizni shu botga qaytarib yuboradi va avtomatik ulanadi.",
+            { inline_keyboard: [[{ text: '⬅️ Bosh menyu', callback_data: 'menu:main' }]] });
+        return;
+    }
+    const certs = (await getCertificatesForUser(user.id)).filter(c => c.image_url);
+    if (certs.length === 0) {
+        await sendTelegramMessageTo(chatId,
+            "🎓 Hozircha sertifikatingiz yo'q.\n\nTadbirda QR-chiptangiz skanerlanib, kirishingiz tasdiqlangandan so'ng sertifikat yuboriladi. Yuborilgach, uni shu yerdan istagan payt qayta olishingiz mumkin.",
+            { inline_keyboard: [[{ text: '⬅️ Bosh menyu', callback_data: 'menu:main' }]] });
+        return;
+    }
+    if (certs.length === 1) { await deliverUserCertificate(chatId, certs[0]); return; }
+    const rows = certs.slice(0, 10).map(c => ([{ text: `${c.event_title.slice(0, 40)} · ${fmtCertDate(c.created_at)}`, callback_data: `ucert:${c.code}` }]));
+    if (certs.length <= 5) rows.push([{ text: '📥 Hammasini yuborish', callback_data: 'ucert:all' }]);
+    await sendTelegramMessageTo(chatId, `🎓 <b>Sertifikatlaringiz</b> (${certs.length} ta)\n\nQaysi birini yuboray? Istalgan vaqt qayta olishingiz mumkin.`, { inline_keyboard: rows });
+}
+
+async function handleUserCertCallback(chatId, data) {
+    const user = await getUserByTelegramChatId(chatId);
+    if (!user) { await sendUserCertificates(chatId); return; }
+    const certs = await getCertificatesForUser(user.id); // only this person's own certificates are ever looked at
+    if (data === 'ucert:all') {
+        for (const c of certs.slice(0, 5)) await deliverUserCertificate(chatId, c);
+        return;
+    }
+    const code = normalizeCertificateCode(data.slice('ucert:'.length));
+    const cert = code ? certs.find(c => c.code === code) : null;
+    if (!cert) { await sendTelegramMessageTo(chatId, "❌ Sertifikat topilmadi."); return; }
+    await deliverUserCertificate(chatId, cert);
+}
+
 const adminCertDrafts = new Map();
+
+const CERT_DEFAULT_SIZE_PCT = 6.5;
+
+// One message does everything: the live preview picture with the name drawn exactly where it will land,
+// and arrow buttons that move it. Every tap redraws the same message.
+function certPositionKeyboard(draft) {
+    const b = (text, action) => ({ text, callback_data: `cert:pos:${action}` });
+    return { inline_keyboard: [
+        [b('⏪', 'x-10'), b('◀️', 'x-2'), b('▶️', 'x+2'), b('⏩', 'x+10')],
+        [b('⏫', 'y-10'), b('🔼', 'y-2'), b('🔽', 'y+2'), b('⏬', 'y+10')],
+        [b('🔠 Kichikroq', 's-'), b('🔡 Kattaroq', 's+'), b('🎯 Markaz', 'cx')],
+        [b(`🎨 Rang: ${draft.nameColor === 'white' ? 'oq ⚪' : 'qora ⚫'}`, 'col'), b(draft.longSample ? '📏 Qisqa ism' : '📏 Uzun ism', 'long')],
+        [{ text: '✅ Saqlash', callback_data: 'cert:tpl:save' }, { text: '❌ Bekor qilish', callback_data: 'cert:tpl:cancel' }]
+    ] };
+}
+
+function certPreviewCaption(draft) {
+    const n = v => String(Math.round(v * 10) / 10);
+    return `<b>${escapeHtmlForTelegram(draft.name)}</b>\n` +
+        `📍 Chapdan <b>${n(draft.nameXPct)}%</b> · yuqoridan <b>${n(draft.nameYPct)}%</b>\n` +
+        `🔠 Hajm <b>${n(draft.nameSizePct)}</b> · 🎨 <b>${draft.nameColor === 'white' ? 'oq' : 'qora'}</b>\n\n` +
+        `⏪◀️▶️⏩ — chapga/o'ngga, ⏫🔼🔽⏬ — yuqoriga/pastga (katta tugma 10%, kichigi 2%).\n` +
+        `Rasmdagi ism — haqiqiy natija. "Uzun ism" bilan uzun ismlar sig'ishini tekshiring.\n` +
+        `Aniq joyni bilsangiz, <code>50,60</code> kabi yozib yuborishingiz ham mumkin.`;
+}
+
+async function renderCertificatePreviewBuffer(draft) {
+    const sample = draft.longSample ? "Abdurahmonov Muhammadjon Sherzod o'g'li" : 'Aliyev Vali';
+    const full = await generateCertificateImage(draft.baseBuffer || draft.imageUrl, sample, draft.nameXPct, draft.nameYPct, 'BM-7K3QX9WD',
+        { sizePct: draft.nameSizePct, color: draft.nameColor });
+    const img = await Jimp.read(full);
+    if (img.bitmap.width > 1400) img.resize(1400, Jimp.AUTO); // Telegram photos have size limits; the saved template stays full size
+    return img.getBufferAsync(Jimp.MIME_JPEG);
+}
 
 async function sendCertificatePreview(chatId, draft) {
     try {
-        const buffer = await generateCertificateImage(draft.imageUrl, 'Namuna Familiya', draft.nameXPct, draft.nameYPct, 'BM-7K3QX9WD');
-        await sendTelegramPhotoTo(chatId, buffer, 'preview.png',
-            `Shunday ko'rinadi (namuna ism bilan). Joylashuvni ${draft.nameXPct},${draft.nameYPct} qildik.`);
-        await sendTelegramMessageTo(chatId,
-            "Yoqdimi?",
-            { inline_keyboard: [
-                [{ text: '✅ Saqlash', callback_data: 'cert:tpl:save' }],
-                [{ text: "🔁 Joyni qayta kiritish", callback_data: 'cert:tpl:reposition' }],
-                [{ text: '❌ Bekor qilish', callback_data: 'cert:tpl:cancel' }]
-            ] });
+        const buffer = await renderCertificatePreviewBuffer(draft);
+        await sendTelegramPhotoTo(chatId, buffer, 'preview.jpg', certPreviewCaption(draft), certPositionKeyboard(draft));
     } catch (e) {
         console.error('Certificate preview failed:', e);
         await sendTelegramMessageTo(chatId, "❌ Namuna yaratishda xatolik yuz berdi. Rasmni qaytadan yuboring yoki /cancel.");
@@ -6041,27 +6206,31 @@ async function handleAdminCertDraftMessage(chatId, message) {
         }
         draft.name = text.slice(0, 80);
         draft.step = 'awaiting_image';
-        await sendTelegramMessageTo(chatId, "Endi sertifikat fonini (rasmni) yuboring:");
+        await sendTelegramMessageTo(chatId,
+            "Endi sertifikat fonini yuboring.\n\n💡 Sifat yaxshi bo'lishi uchun rasmni <b>Fayl (Document)</b> sifatida yuboring — oddiy rasmni Telegram siqib yuboradi.");
         return true;
     }
 
     if (draft.step === 'awaiting_image') {
-        if (message.photo && message.photo.length > 0) {
+        const doc = message.document && /^image\//.test(message.document.mime_type || '') ? message.document : null;
+        const fileId = doc ? doc.file_id : (message.photo && message.photo.length > 0 ? message.photo[message.photo.length - 1].file_id : null);
+        if (fileId) {
             try {
-                const fileId = message.photo[message.photo.length - 1].file_id;
                 const buffer = await downloadTelegramPhotoBuffer(fileId);
                 const uploadResult = await uploadImage(buffer);
                 if (!uploadResult.ok) throw new Error(uploadResult.error || 'upload failed');
                 draft.imageUrl = uploadResult.url;
+                draft.baseBuffer = buffer;
                 draft.nameXPct = 50;
                 draft.nameYPct = 50;
-                draft.step = 'awaiting_position';
-                await sendTelegramMessageTo(chatId,
-                    "Ism qayerda chiqishi kerak? Foizda X,Y ko'rinishida yuboring.\n\n" +
-                    "Masalan: <code>50,50</code> — rasmning aynan markazi. <code>50,70</code> — markazdan pastroq.");
+                draft.nameSizePct = CERT_DEFAULT_SIZE_PCT;
+                draft.nameColor = 'black';
+                draft.longSample = false;
+                draft.step = 'awaiting_confirm';
+                await sendCertificatePreview(chatId, draft);
             } catch (e) {
                 console.error('Cert template image handling failed:', e);
-                await sendTelegramMessageTo(chatId, "❌ Rasmni qayta ishlashda xatolik. Qaytadan yuboring yoki /cancel.");
+                await sendTelegramMessageTo(chatId, "❌ Rasmni qayta ishlashda xatolik (JPG, PNG yoki WEBP bo'lishi kerak). Qaytadan yuboring yoki /cancel.");
             }
         } else {
             await sendTelegramMessageTo(chatId, "Iltimos, rasm yuboring yoki /cancel yozing.");
@@ -6069,23 +6238,16 @@ async function handleAdminCertDraftMessage(chatId, message) {
         return true;
     }
 
-    if (draft.step === 'awaiting_position') {
-        const match = text.match(/^(\d{1,3}),\s*(\d{1,3})$/);
-        if (!match) {
-            await sendTelegramMessageTo(chatId, "Noto'g'ri format. Masalan: 50,50 kabi yuboring.");
-            return true;
-        }
-        draft.nameXPct = Math.min(100, Math.max(0, parseInt(match[1], 10)));
-        draft.nameYPct = Math.min(100, Math.max(0, parseInt(match[2], 10)));
-        draft.step = 'awaiting_confirm';
-        await sendCertificatePreview(chatId, draft);
-        return true;
-    }
-
-    // 'awaiting_confirm' step is driven entirely by the inline-keyboard
-    // buttons above (handled in the callback_query branch), not free text.
+    // While previewing, a typed "x,y" sets an exact position; everything else is done with the buttons.
     if (draft.step === 'awaiting_confirm') {
-        await sendTelegramMessageTo(chatId, "Iltimos, yuqoridagi tugmalardan birini tanlang yoki /cancel yozing.");
+        const match = text.match(/^(\d{1,3})\s*,\s*(\d{1,3})$/);
+        if (match) {
+            draft.nameXPct = Math.min(100, parseInt(match[1], 10));
+            draft.nameYPct = Math.min(100, parseInt(match[2], 10));
+            await sendCertificatePreview(chatId, draft);
+        } else {
+            await sendTelegramMessageTo(chatId, "Rasm ostidagi tugmalardan foydalaning (⏪◀️▶️⏩ / ⏫🔼🔽⏬), yoki aniq joy uchun <code>50,60</code> kabi yuboring. Bekor qilish: /cancel.");
+        }
         return true;
     }
 
@@ -6096,6 +6258,9 @@ async function handleAdminCertDraftMessage(chatId, message) {
 // "To'liq ism sharifingiz" gets used as the certificate name if answered;
 // otherwise we fall back to the person's site display name.
 function pickCertificateRecipientName(attendee, registrationQuestions) {
+    // 1) the full name typed at registration (mandatory since this was added)
+    if (attendee.full_name && attendee.full_name.trim()) return attendee.full_name.trim();
+    // 2) older registrations: an organizer's own "full name" question, if it was answered
     if (attendee.answers && registrationQuestions && registrationQuestions.length) {
         const nameQuestion = registrationQuestions.find(q => /ism|fio|f\.i\.o|name/i.test(q.label));
         if (nameQuestion) {
@@ -6103,6 +6268,7 @@ function pickCertificateRecipientName(attendee, registrationQuestions) {
             if (answer && answer.trim()) return answer.trim();
         }
     }
+    // 3) last resort: the profile display name
     return attendee.name || attendee.username;
 }
 
@@ -6114,17 +6280,68 @@ async function handleCertCallback(chatId, messageId, data) {
     if (data === 'cert:tpl:save') {
         const draft = adminCertDrafts.get(chatId);
         if (!draft) return;
-        await createCertificateTemplate({ name: draft.name, imageUrl: draft.imageUrl, nameXPct: draft.nameXPct, nameYPct: draft.nameYPct });
-        adminCertDrafts.delete(chatId);
-        await sendTelegramMessageTo(chatId, `✅ "${draft.name}" shabloni saqlandi. Endi /sertifikat orqali foydalanishingiz mumkin.`);
+        const style = { nameXPct: draft.nameXPct, nameYPct: draft.nameYPct, nameSizePct: draft.nameSizePct, nameColor: draft.nameColor };
+        if (draft.editingId) {
+            await updateCertificateTemplate(draft.editingId, style);
+            adminCertDrafts.delete(chatId);
+            await sendTelegramMessageTo(chatId, `✅ "${escapeHtmlForTelegram(draft.name)}" shabloni yangilandi.`);
+        } else {
+            await createCertificateTemplate({ name: draft.name, imageUrl: draft.imageUrl, ...style });
+            adminCertDrafts.delete(chatId);
+            await sendTelegramMessageTo(chatId, `✅ "${escapeHtmlForTelegram(draft.name)}" shabloni saqlandi. Endi /sertifikat orqali foydalanishingiz mumkin.`);
+        }
         return;
     }
 
-    if (data === 'cert:tpl:reposition') {
+    // Arrow / size / colour buttons under the preview: change one thing, redraw the same message.
+    if (data.startsWith('cert:pos:')) {
         const draft = adminCertDrafts.get(chatId);
-        if (!draft) return;
-        draft.step = 'awaiting_position';
-        await sendTelegramMessageTo(chatId, "Yangi joyni yuboring (masalan: 50,50):");
+        if (!draft || !draft.imageUrl) {
+            await sendTelegramMessageTo(chatId, "Bu sessiya tugagan. /sertifikat_shablon (yangi) yoki /sertifikat_sozla (mavjudini sozlash) dan qaytadan boshlang.");
+            return;
+        }
+        const action = data.slice('cert:pos:'.length);
+        const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+        const round1 = v => Math.round(v * 10) / 10;
+        const move = action.match(/^([xy])([+-]\d+)$/);
+        if (move) {
+            const key = move[1] === 'x' ? 'nameXPct' : 'nameYPct';
+            draft[key] = clamp(round1(draft[key] + parseInt(move[2], 10)), 0, 100);
+        } else if (action === 's+') draft.nameSizePct = clamp(round1(draft.nameSizePct + 0.5), 2, 20);
+        else if (action === 's-') draft.nameSizePct = clamp(round1(draft.nameSizePct - 0.5), 2, 20);
+        else if (action === 'cx') draft.nameXPct = 50;
+        else if (action === 'col') draft.nameColor = draft.nameColor === 'white' ? 'black' : 'white';
+        else if (action === 'long') draft.longSample = !draft.longSample;
+        try {
+            const buffer = await renderCertificatePreviewBuffer(draft);
+            await editTelegramPhoto(chatId, messageId, buffer, certPreviewCaption(draft), certPositionKeyboard(draft));
+        } catch (e) {
+            console.error('Certificate preview update failed:', e);
+            await sendTelegramMessageTo(chatId, "❌ Namunani yangilab bo'lmadi. Qaytadan urinib ko'ring.");
+        }
+        return;
+    }
+
+    // /sertifikat_sozla: re-open an existing template in the same visual editor.
+    if (data.startsWith('cert:edit:')) {
+        const tpl = await getCertificateTemplateById(data.slice('cert:edit:'.length));
+        if (!tpl) { await editTelegramMessage(chatId, messageId, "❌ Shablon topilmadi."); return; }
+        try {
+            const imgRes = await fetch(tpl.image_url);
+            if (!imgRes.ok) throw new Error('template image fetch failed: ' + imgRes.status);
+            const draft = {
+                step: 'awaiting_confirm', editingId: tpl.id, name: tpl.name, imageUrl: tpl.image_url,
+                baseBuffer: Buffer.from(await imgRes.arrayBuffer()),
+                nameXPct: tpl.name_x_pct, nameYPct: tpl.name_y_pct,
+                nameSizePct: tpl.name_size_pct || CERT_DEFAULT_SIZE_PCT, nameColor: tpl.name_color || 'black', longSample: false
+            };
+            adminCertDrafts.set(chatId, draft);
+            await editTelegramMessage(chatId, messageId, `"${escapeHtmlForTelegram(tpl.name)}" sozlanmoqda...`);
+            await sendCertificatePreview(chatId, draft);
+        } catch (e) {
+            console.error('cert:edit failed:', e);
+            await sendTelegramMessageTo(chatId, "❌ Shablon rasmini yuklab bo'lmadi.");
+        }
         return;
     }
 
@@ -6145,7 +6362,19 @@ async function handleCertCallback(chatId, messageId, data) {
         if (!event) { await editTelegramMessage(chatId, messageId, "❌ Tadbir topilmadi."); return; }
         const { checkedIn, pending } = await getCertificateRecipients(eventId);
         if (checkedIn.length === 0) {
-            await editTelegramMessage(chatId, messageId, `"${event.title}" tadbirida hali hech kim check-in qilmagan.`);
+            const st = await db.execute({
+                sql: `SELECT (SELECT COUNT(*) FROM event_attendees WHERE event_id = ?) AS registered,
+                             (SELECT COUNT(*) FROM event_checkins WHERE event_id = ?) AS tickets`,
+                args: [eventId, eventId]
+            });
+            const reg = st.rows[0] ? Number(st.rows[0].registered) : 0, tix = st.rows[0] ? Number(st.rows[0].tickets) : 0;
+            await editTelegramMessage(chatId, messageId,
+                `"${escapeHtmlForTelegram(event.title)}" (ID ${event.id}) tadbirida hali hech kim check-in qilmagan.\n\n` +
+                `📋 Ro'yxatdan o'tgan: <b>${reg}</b> · 🎫 QR chipta: <b>${tix}</b> · ✅ Kirgan: <b>0</b>\n\n` +
+                `Ehtimoliy sabablar:\n` +
+                `• Boshqa tadbir tanlangan bo'lishi mumkin — /sertifikat ro'yxatidagi ✅ sonlarga qarang.\n` +
+                `• QR kod telefon kamerasi bilan ochilgan bo'lsa, ochilgan sahifadagi <b>"Kirishga ruxsat berish"</b> tugmasi bosilishi kerak. Eng oson yo'l: tadbir sahifasi → "Chiptalarni skanerlash".\n` +
+                `• Tadbir boshlanganidan 24 soat o'tgach skanerlash yopiladi.`);
             return;
         }
         if (pending.length === 0) {
@@ -6173,12 +6402,14 @@ async function handleCertCallback(chatId, messageId, data) {
             return;
         }
         if (pending.length === 0) {
-            await editTelegramMessage(chatId, messageId, `"${event.title}" — hammaga sertifikat allaqachon yuborilgan ✅`);
+            await editTelegramMessage(chatId, messageId, `"${escapeHtmlForTelegram(event.title)}" — hammaga sertifikat allaqachon yuborilgan ✅`);
             return;
         }
+        const noName = pending.filter(a => !a.full_name).length;
         await editTelegramMessage(chatId, messageId,
             `"${event.title}" — ${pending.length} kishiga "${template.name}" sertifikati yuborilsinmi?\n\n` +
-            `(Faqat tadbirga kelib, tasdiqlangan va hali sertifikat olmagan ishtirokchilar hisobga olinadi.)`,
+            `(Faqat tadbirga kelib, tasdiqlangan va hali sertifikat olmagan ishtirokchilar hisobga olinadi.)` +
+            (noName ? `\n\n⚠️ ${noName} kishi ro'yxatdan o'tishda to'liq ism kiritmagan — ularga profil ismi yoziladi.` : ''),
             { inline_keyboard: [
                 [{ text: '✅ Ha, yuborish', callback_data: `cert:send:${eventId}:${templateId}` }],
                 [{ text: '❌ Bekor qilish', callback_data: 'cert:cancel' }]
@@ -6215,7 +6446,8 @@ async function handleCertCallback(chatId, messageId, data) {
                 const recipientName = pickCertificateRecipientName(attendee, registrationQuestions);
                 const code = await uniqueCertificateCode();
                 const verifyUrl = `${SITE_URL}/sertifikat/${code}`;
-                const buffer = await generateCertificateImage(template.image_url, recipientName, template.name_x_pct, template.name_y_pct, code);
+                const buffer = await generateCertificateImage(template.image_url, recipientName, template.name_x_pct, template.name_y_pct, code,
+                    { sizePct: template.name_size_pct, color: template.name_color });
                 const uploadResult = await uploadImage(buffer);
                 if (!uploadResult.ok) throw new Error(uploadResult.error);
 
@@ -6315,7 +6547,7 @@ async function answerCallbackQuery(callbackQueryId, text) {
     return res.json();
 }
 
-async function sendTelegramPhotoTo(chatId, buffer, filename, caption) {
+async function sendTelegramPhotoTo(chatId, buffer, filename, caption, replyMarkup) {
     if (!TELEGRAM_BOT_TOKEN) {
         console.error('TELEGRAM_BOT_TOKEN is not set — cannot send Telegram notification');
         return { ok: false };
@@ -6325,11 +6557,37 @@ async function sendTelegramPhotoTo(chatId, buffer, filename, caption) {
     form.append('caption', caption);
     form.append('parse_mode', 'HTML');
     form.append('photo', new Blob([buffer]), filename || 'screenshot.jpg');
+    if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
 
     const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`, {
         method: 'POST',
         body: form
     });
+    return res.json();
+}
+
+// Swaps the picture (and caption/buttons) of a photo message already in the chat, so the template editor
+// updates one message in place instead of flooding the chat with previews.
+async function editTelegramPhoto(chatId, messageId, buffer, caption, replyMarkup) {
+    if (!TELEGRAM_BOT_TOKEN) return { ok: false };
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append('message_id', String(messageId));
+    form.append('media', JSON.stringify({ type: 'photo', media: 'attach://preview', caption, parse_mode: 'HTML' }));
+    form.append('preview', new Blob([buffer], { type: 'image/jpeg' }), 'preview.jpg');
+    if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageMedia`, { method: 'POST', body: form });
+    return res.json();
+}
+
+// As a file (not a compressed photo), so a certificate keeps its full quality when re-sent.
+async function sendTelegramDocumentTo(chatId, buffer, filename, caption) {
+    if (!TELEGRAM_BOT_TOKEN) return { ok: false };
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    if (caption) { form.append('caption', caption); form.append('parse_mode', 'HTML'); }
+    form.append('document', new Blob([buffer]), filename);
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, { method: 'POST', body: form });
     return res.json();
 }
 
@@ -6460,6 +6718,10 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 if (faqItem) {
                     await editTelegramMessage(cbChatId, cbMessageId, `<b>${faqItem.q}</b>\n\n${faqItem.a}`, botFaqAnswerKeyboard());
                 }
+            } else if (data === 'menu:certs') {
+                await sendUserCertificates(cbChatId);
+            } else if (data.startsWith('ucert:')) {
+                await handleUserCertCallback(cbChatId, data);
             } else if (data.startsWith('cert:') && isTelegramAdmin(cbChatId)) {
                 await handleCertCallback(cbChatId, cbMessageId, data);
             }
@@ -6538,6 +6800,12 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
             return;
         }
 
+        // ---------- /sertifikatlarim: anyone can fetch their own certificates again, as often as they like ----------
+        if (/^\/(sertifikatlarim|sertifikatim|mycertificates)(@\w+)?$/i.test((message.text || '').trim())) {
+            await sendUserCertificates(fromChatId);
+            return;
+        }
+
         // ---------- Bare /start, /help or /menu from a non-admin (tapped the
         // bot's own "Start" button, no linking token) — show the interactive
         // menu without notifying the admin. Only /muammo further down
@@ -6591,7 +6859,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
             const deleteArticleMatch = text.match(/^\/delete_article\s+(\d+)/i);
             const isKnownCommand = blockMatch || unblockMatch || deleteArticleMatch ||
                 text === '/post' || text === '/post_off' || text === '/start' || text === '/help' || text === '/menu' ||
-                text === '/sertifikat_shablon' || text === '/sertifikat';
+                text === '/sertifikat_shablon' || text === '/sertifikat_sozla' || text === '/sertifikat';
 
             if (blockMatch) {
                 const username = blockMatch[1];
@@ -6631,17 +6899,30 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
             } else if (text === '/sertifikat_shablon') {
                 adminCertDrafts.set(fromChatId, { step: 'awaiting_name' });
                 await sendTelegramMessageTo(fromChatId, "Yangi sertifikat shabloni. Avval nomini yuboring (masalan: \"Ishtirokchi sertifikati\"):");
+            } else if (text === '/sertifikat_sozla') {
+                const templates = await getCertificateTemplates();
+                if (templates.length === 0) {
+                    await sendTelegramMessageTo(fromChatId, "Hali birorta shablon yo'q. Avval /sertifikat_shablon orqali yarating.");
+                } else {
+                    await sendTelegramMessageTo(fromChatId, "Qaysi shablonda ism joyini/hajmini/rangini sozlaymiz?", {
+                        inline_keyboard: templates.slice(0, 10).map(t => ([{ text: t.name.slice(0, 60), callback_data: `cert:edit:${t.id}` }]))
+                    });
+                }
             } else if (text === '/sertifikat') {
                 const templates = await getCertificateTemplates();
                 if (templates.length === 0) {
                     await sendTelegramMessageTo(fromChatId, "Hali birorta shablon yo'q. Avval /sertifikat_shablon orqali shablon yarating.");
                 } else {
-                    const pastEvents = await getStartedEvents(8);
+                    const pastEvents = await getStartedEvents(10);
                     if (pastEvents.length === 0) {
                         await sendTelegramMessageTo(fromChatId, "Hali o'tgan tadbirlar yo'q.");
                     } else {
-                        await sendTelegramMessageTo(fromChatId, "Qaysi tadbir uchun sertifikat yubormoqchisiz?", {
-                            inline_keyboard: pastEvents.map(ev => ([{ text: ev.title.slice(0, 60), callback_data: `cert:ev:${ev.id}` }]))
+                        // The number after ✅ is how many people are checked in at that event right now, so it is
+                        // obvious which one to pick (and which one has nobody scanned yet).
+                        const counts = await db.execute(`SELECT event_id, COUNT(*) AS n FROM event_checkins WHERE status = 'checked_in' GROUP BY event_id`);
+                        const checkedByEvent = new Map(counts.rows.map(r => [Number(r.event_id), Number(r.n)]));
+                        await sendTelegramMessageTo(fromChatId, "Qaysi tadbir uchun sertifikat yubormoqchisiz?\n(✅ — hozir check-in qilgan odamlar soni)", {
+                            inline_keyboard: pastEvents.map(ev => ([{ text: `${ev.title.slice(0, 44)} · ✅ ${checkedByEvent.get(Number(ev.id)) || 0}`, callback_data: `cert:ev:${ev.id}` }]))
                         });
                     }
                 }
@@ -6653,7 +6934,8 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                     `/delete_article ID — maqolani o'chirish va muallifga ogohlantirish berish (3-ogohlantirish = avtomatik blok)\n` +
                     `/post — bosh sahifada ko'rinadigan yangi e'lon yaratish\n` +
                     `/post_off — joriy e'lonni bosh sahifadan olib tashlash\n` +
-                    `/sertifikat_shablon — yangi sertifikat shabloni yaratish (fon rasm + ism joyi)\n` +
+                    `/sertifikat_shablon — yangi sertifikat shabloni yaratish (fon rasm, ism joyi/hajmi/rangi tugmalar bilan)\n` +
+                    `/sertifikat_sozla — mavjud shablonda ism joyi, hajmi va rangini qayta sozlash\n` +
                     `/sertifikat — tadbir ishtirokchilariga sertifikat yuborish\n` +
                     `/addbirmillater — yangi BirMillater qo'shish (savol-javob orqali)\n` +
                     `/birmillaters — BirMillaters (volontyorlar) sahifasini boshqarish\n\n` +
@@ -7090,21 +7372,36 @@ app.get('/api/events/:id', async (req, res) => {
         const myCheckin = req.session.userId ? await getEventCheckinByUser(event.id, req.session.userId) : null;
         let myCertPreference = null;
         let myAvailableChannels = { email: false, telegram: false };
+        let myFullName = null, suggestedFullName = '', myCertificateIssued = false;
         if (req.session.userId) {
             const myAttendeeRow = await db.execute({
-                sql: 'SELECT certificate_delivery FROM event_attendees WHERE event_id = ? AND user_id = ?',
+                sql: 'SELECT certificate_delivery, full_name FROM event_attendees WHERE event_id = ? AND user_id = ?',
                 args: [event.id, req.session.userId]
             });
             myCertPreference = myAttendeeRow.rows[0] ? myAttendeeRow.rows[0].certificate_delivery : null;
+            myFullName = myAttendeeRow.rows[0] ? (myAttendeeRow.rows[0].full_name || null) : null;
             const me = await getUserById(req.session.userId);
             myAvailableChannels = { email: !!(me && me.email), telegram: !!(me && me.telegram_chat_id) };
+            // Pre-fill the registration form: the name they used last time, else their profile name if it looks like a full name.
+            const prevName = await db.execute({
+                sql: 'SELECT full_name FROM event_attendees WHERE user_id = ? AND full_name IS NOT NULL ORDER BY joined_at DESC LIMIT 1',
+                args: [req.session.userId]
+            });
+            if (prevName.rows[0]) suggestedFullName = prevName.rows[0].full_name;
+            else if (me && normalizeFullName(me.name).ok) suggestedFullName = normalizeFullName(me.name).value;
+            const issued = await db.execute({
+                sql: 'SELECT 1 FROM certificates WHERE event_id = ? AND user_id = ? LIMIT 1',
+                args: [event.id, req.session.userId]
+            });
+            myCertificateIssued = issued.rows.length > 0;
         }
         let registrationQuestions = [];
         try { registrationQuestions = event.registration_questions ? JSON.parse(event.registration_questions) : []; } catch (e) {}
         res.json({
             ...event,
             registrationQuestions,
-            attendees,
+            // Registration answers and real names belong to the organizing team only.
+            attendees: isManager ? attendees : attendees.map(({ answers, full_name, ...publicInfo }) => publicInfo),
             isAttending,
             isCreator: !!req.session.userId && event.creator_id === req.session.userId,
             isManager,
@@ -7113,7 +7410,10 @@ app.get('/api/events/:id', async (req, res) => {
             })),
             myCheckin: myCheckin ? { token: myCheckin.token, status: myCheckin.status } : null,
             myCertPreference,
-            myAvailableChannels
+            myAvailableChannels,
+            myFullName,
+            suggestedFullName,
+            myCertificateIssued
         });
     } catch (err) {
         console.error('api/events/:id error:', err);
@@ -7282,7 +7582,9 @@ app.post('/api/events/:id/join', async (req, res) => {
         if (!gate.ready) {
             return res.status(403).json({ error: "Ro'yxatdan o'tish uchun avval bildirishnoma va kanal shartlarini bajaring", gate });
         }
-        await joinEvent(event.id, req.session.userId);
+        const joinNameCheck = normalizeFullName(req.body && req.body.fullName);
+        if (!joinNameCheck.ok) return res.status(400).json({ error: joinNameCheck.error });
+        await joinEvent(event.id, req.session.userId, null, joinNameCheck.value);
         if (event.creator_id !== req.session.userId) {
             const joiner = await getUserById(req.session.userId);
             notifyUser(event.creator_id, {
@@ -7333,6 +7635,10 @@ app.post('/api/events/:id/rsvp', async (req, res) => {
             return res.json({ success: true, willAttend: false });
         }
 
+        // Full name is mandatory for every event: it is written on the certificate automatically.
+        const nameCheck = normalizeFullName(req.body.fullName);
+        if (!nameCheck.ok) return res.status(400).json({ error: nameCheck.error });
+
         const gate = await getEventRegistrationGate(req.session.userId);
         if (!gate.ready) {
             return res.status(403).json({ error: "Ro'yxatdan o'tish uchun avval bildirishnoma va kanal shartlarini bajaring", gate });
@@ -7379,7 +7685,7 @@ app.post('/api/events/:id/rsvp', async (req, res) => {
             return res.status(400).json({ error: "Tekshiruvdan o'ta olmadingiz. Qaytadan urinib ko'ring." });
         }
 
-        await joinEvent(event.id, req.session.userId, registrationQuestions.length ? cleanAnswers : null);
+        await joinEvent(event.id, req.session.userId, registrationQuestions.length ? cleanAnswers : null, nameCheck.value);
         const checkin = await createEventCheckin(event.id, req.session.userId);
 
         if (!alreadyAttending && event.creator_id !== req.session.userId) {
@@ -7400,6 +7706,31 @@ app.post('/api/events/:id/rsvp', async (req, res) => {
 });
 
 // ---------- Organizer: cancel or delete their own event ----------
+app.put('/api/events/:id/full-name', async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const attending = await isUserAttending(req.params.id, req.session.userId);
+        if (!attending) return res.status(400).json({ error: "Siz bu tadbirga ro'yxatdan o'tmagansiz" });
+        const check = normalizeFullName(req.body && req.body.fullName);
+        if (!check.ok) return res.status(400).json({ error: check.error });
+        const issued = await db.execute({
+            sql: 'SELECT 1 FROM certificates WHERE event_id = ? AND user_id = ? LIMIT 1',
+            args: [req.params.id, req.session.userId]
+        });
+        if (issued.rows.length > 0) {
+            return res.status(409).json({ error: "Sertifikatingiz allaqachon berilgan, ismni endi o'zgartirib bo'lmaydi. Yordam botiga yozing." });
+        }
+        await db.execute({
+            sql: 'UPDATE event_attendees SET full_name = ? WHERE event_id = ? AND user_id = ?',
+            args: [check.value, req.params.id, req.session.userId]
+        });
+        res.json({ success: true, fullName: check.value });
+    } catch (err) {
+        console.error('api/events/:id/full-name error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
 app.post('/api/events/:id/certificate-delivery', async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
