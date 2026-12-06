@@ -368,6 +368,16 @@ body { font-family: 'Inter', sans-serif; }
                     <button class="rsvp-choice-btn yes" id="rsvpYesBtn">Ha, boraman</button>
                 </div>
             </div>
+            <div id="rsvpStepName" style="display:none;">
+                <h2>To'liq ismingiz</h2>
+                <p style="margin-bottom:0.8rem;">Sertifikatingizda aynan shu ism yoziladi. Ism va familiyangizni <b>lotin harflarida</b> yozing.</p>
+                <div class="rsvp-q-field" style="text-align:left;">
+                    <label for="rsvpFullName">To'liq ism sharifingiz <span class="required-star">*</span></label>
+                    <input type="text" id="rsvpFullName" maxlength="80" autocomplete="name" placeholder="Masalan: Aliyev Vali">
+                </div>
+                <div class="rsvp-modal-status" id="rsvpNameStatus"></div>
+                <button class="btn btn-primary btn-zoom" id="rsvpNameContinueBtn" style="width:100%;">Davom etish</button>
+            </div>
             <div id="rsvpStepQuestions" style="display:none;">
                 <h2>Bir nechta savol</h2>
                 <p style="margin-bottom:0.8rem;">Tashkilotchi tomonidan qo'shilgan savollarga javob bering.</p>
@@ -498,6 +508,45 @@ body { font-family: 'Inter', sans-serif; }
         // keep scanning. Registration still closes at the start time. (Same rule as EVENT_LIVE_WINDOW_MS on the server.)
         const EVENT_LIVE_WINDOW = 24 * 60 * 60 * 1000;
 
+        function renderCertificateNameCard(event) {
+            if (!event.myCheckin) return '';
+            const locked = !!event.myCertificateIssued;
+            const value = event.myFullName || event.suggestedFullName || '';
+            return `
+                <div class="section-card card">
+                    <div class="section-title"><i class="fas fa-signature"></i> Sertifikatdagi ismingiz</div>
+                    <p style="color:var(--color-text-muted); font-size:0.85rem; margin-bottom:0.8rem;">${
+                        locked ? 'Sertifikatingiz allaqachon berilgan.'
+                        : (event.myFullName ? "Sertifikatingizda aynan shu ism yoziladi. Xato bo'lsa, tuzating (lotin harflarida)."
+                                            : "Ismingiz hali kiritilmagan. Sertifikatda yoziladigan to'liq ismingizni lotin harflarida kiriting.")}</p>
+                    <div class="rsvp-q-field" style="margin-bottom:0.6rem;">
+                        <input type="text" id="certNameInput" maxlength="80" value="${escapeHtml(value)}" placeholder="Masalan: Aliyev Vali" ${locked ? 'disabled' : ''}>
+                    </div>
+                    ${locked ? '' : '<button class="btn btn-outline btn-zoom" type="button" onclick="saveCertName()">Saqlash</button>'}
+                    <div class="submit-status" id="certNameStatus"></div>
+                </div>`;
+        }
+
+        async function saveCertName() {
+            const statusEl = document.getElementById('certNameStatus');
+            const check = checkFullName(document.getElementById('certNameInput').value);
+            if (!check.ok) { statusEl.textContent = check.error; statusEl.className = 'submit-status error'; return; }
+            try {
+                const res = await fetch(`/api/events/${currentEvent.id}/full-name`, {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fullName: check.value })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Xatolik yuz berdi');
+                document.getElementById('certNameInput').value = data.fullName;
+                currentEvent.myFullName = data.fullName;
+                statusEl.textContent = 'Saqlandi ✓';
+                statusEl.className = 'submit-status success';
+            } catch (e) {
+                statusEl.textContent = e.message;
+                statusEl.className = 'submit-status error';
+            }
+        }
+
         function renderCertificateDeliveryChoice(event) {
             if (!event.myCheckin) return '';
             const pref = event.myCertPreference;
@@ -571,6 +620,7 @@ body { font-family: 'Inter', sans-serif; }
             const questionsById = {};
             (event.registrationQuestions || []).forEach(q => { questionsById[q.id] = q.label; });
             const attendeeRows = attendees.map(a => {
+                const nameLine = a.full_name ? `<div class="attendee-answer"><span>Sertifikat ismi:</span> ${escapeHtml(a.full_name)}</div>` : '';
                 const answerLines = a.answers
                     ? Object.entries(a.answers).map(([qid, val]) =>
                         `<div class="attendee-answer"><span>${escapeHtml(questionsById[qid] || 'Javob')}:</span> ${escapeHtml(val)}</div>`).join('')
@@ -581,7 +631,7 @@ body { font-family: 'Inter', sans-serif; }
                     <div style="flex:1;">
                         <div class="coord-name">${a.name || a.username}</div>
                         <div class="coord-role">@${a.username}</div>
-                        ${answerLines}
+                        ${nameLine}${answerLines}
                     </div>
                 </a>`;
             }).join('') || `<p class="empty-note">Hali hech kim ro'yxatdan o'tmagan</p>`;
@@ -847,6 +897,8 @@ body { font-family: 'Inter', sans-serif; }
             document.getElementById('rsvpConfirmText').textContent =
                 `${fullDateLabel(event.event_date)} kuni aniq ushbu joyda tadbirga qatnasha olasizmi?`;
             document.getElementById('rsvpStepConfirm').style.display = 'block';
+            document.getElementById('rsvpStepName').style.display = 'none';
+            document.getElementById('rsvpStepQuestions').style.display = 'none';
             document.getElementById('rsvpStepCaptcha').style.display = 'none';
             document.getElementById('rsvpModalStatus').textContent = '';
             document.getElementById('rsvpModal').classList.add('open');
@@ -884,7 +936,7 @@ body { font-family: 'Inter', sans-serif; }
                 const res = await fetch(`/api/events/${currentEvent.id}/rsvp`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ willAttend, turnstileToken, answers: window.rsvpAnswers || {} })
+                    body: JSON.stringify({ willAttend, turnstileToken, answers: window.rsvpAnswers || {}, fullName: window.rsvpFullName || '' })
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.error || 'Server error');
@@ -934,9 +986,9 @@ body { font-family: 'Inter', sans-serif; }
             if (!ev) return;
             const questions = ev.registrationQuestions || [];
             const cell = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-            const rows = [['Ism', 'Username'].concat(questions.map(q => q.label))];
+            const rows = [['Ism', "To'liq ism (sertifikat)", 'Username'].concat(questions.map(q => q.label))];
             (ev.attendees || []).forEach(a => {
-                rows.push([a.name || '', a.username].concat(questions.map(q => (a.answers && a.answers[q.id]) || '')));
+                rows.push([a.name || '', a.full_name || '', a.username].concat(questions.map(q => (a.answers && a.answers[q.id]) || '')));
             });
             const csv = '\uFEFF' + rows.map(r => r.map(cell).join(',')).join('\r\n');
             const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -951,6 +1003,7 @@ body { font-family: 'Inter', sans-serif; }
 
         function goToCaptchaStep() {
             document.getElementById('rsvpStepConfirm').style.display = 'none';
+            document.getElementById('rsvpStepName').style.display = 'none';
             document.getElementById('rsvpStepQuestions').style.display = 'none';
             document.getElementById('rsvpStepCaptcha').style.display = 'block';
             document.getElementById('turnstileContainer').innerHTML = '<p style="color:var(--color-text-muted); font-size:0.85rem;">Yuklanmoqda...</p>';
@@ -988,18 +1041,55 @@ body { font-family: 'Inter', sans-serif; }
         });
 
         document.getElementById('rsvpNoBtn').addEventListener('click', () => submitRsvp(false, null));
-        document.getElementById('rsvpYesBtn').addEventListener('click', async () => {
+        // Mirror of the server's normalizeFullName (the server is the real gate; this just saves a round trip).
+        function checkFullName(raw) {
+            let s = String(raw == null ? '' : raw).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+                .replace(/\u0131/g, 'i').replace(/\u0130/g, 'I')
+                .replace(/[\u02bb\u02bc\u02b9\u2018\u2019\u2032`\u00b4]/g, "'")
+                .replace(/\s+/g, ' ').trim();
+            if (!s) return { ok: false, error: "To'liq ism sharifingizni kiriting" };
+            if (s.length > 80) return { ok: false, error: 'Ism juda uzun (80 belgidan oshmasin)' };
+            if (!/^[A-Za-z][A-Za-z' .\-]*$/.test(s)) return { ok: false, error: 'Ismni lotin harflarida yozing (masalan: Aliyev Vali)' };
+            if (s.split(' ').filter(w => /[A-Za-z]{2,}/.test(w)).length < 2) return { ok: false, error: "Ism va familiyangizni to'liq yozing (kamida ikkita so'z)" };
+            if (s === s.toLowerCase() || s === s.toUpperCase()) {
+                s = s.split(' ').map(w => w.split('-').map(p => p ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p).join('-')).join(' ');
+            }
+            return { ok: true, value: s };
+        }
+
+        document.getElementById('rsvpYesBtn').addEventListener('click', () => {
             window.rsvpAnswers = {};
+            window.rsvpFullName = '';
+            document.getElementById('rsvpStepConfirm').style.display = 'none';
+            document.getElementById('rsvpStepName').style.display = 'block';
+            document.getElementById('rsvpNameStatus').textContent = '';
+            const input = document.getElementById('rsvpFullName');
+            if (!input.value) input.value = currentEvent.suggestedFullName || '';
+            input.focus();
+        });
+
+        function continueFromName() {
+            const statusEl = document.getElementById('rsvpNameStatus');
+            const check = checkFullName(document.getElementById('rsvpFullName').value);
+            if (!check.ok) {
+                statusEl.textContent = check.error;
+                statusEl.className = 'rsvp-modal-status error';
+                return;
+            }
+            window.rsvpFullName = check.value;
+            statusEl.textContent = '';
+            document.getElementById('rsvpStepName').style.display = 'none';
             const hasQuestions = (currentEvent.registrationQuestions || []).length > 0;
             if (hasQuestions) {
-                document.getElementById('rsvpStepConfirm').style.display = 'none';
                 document.getElementById('rsvpStepQuestions').style.display = 'block';
                 document.getElementById('rsvpQuestionsStatus').textContent = '';
                 renderQuestionsStep();
                 return;
             }
             goToCaptchaStep();
-        });
+        }
+        document.getElementById('rsvpNameContinueBtn').addEventListener('click', continueFromName);
+        document.getElementById('rsvpFullName').addEventListener('keydown', e => { if (e.key === 'Enter') continueFromName(); });
 
         async function proceedToCaptcha() {
             const siteKey = await ensureTurnstileKey();
@@ -1282,6 +1372,7 @@ body { font-family: 'Inter', sans-serif; }
                     ${renderManagementSection(event)}
                     ${isPastEvent ? infoSection : ''}
                     ${renderUpcomingActions(event)}
+                    ${renderCertificateNameCard(event)}
                     ${renderCertificateDeliveryChoice(event)}
                     ${event.isCreator && !hasStarted ? `<a href="/events/${event.id}/edit" class="back-link" style="justify-content:center; margin-top:0.5rem;"><i class="fas fa-pen"></i> Tadbirni tahrirlash</a>` : ''}
                 `;
