@@ -21,7 +21,6 @@
 
     // One-tap starting points, so a form takes seconds instead of minutes.
     var TEMPLATES = [
-        { chip: 'Ism-familiya', q: { label: "To'liq ism sharifingiz", type: 'text', required: true } },
         { chip: 'Telefon', q: { label: 'Telefon raqamingiz', type: 'text', required: true } },
         { chip: 'Telegram', q: { label: 'Telegram username', type: 'text', required: false } },
         { chip: 'Maktab / universitet', q: { label: "Maktab yoki universitetingiz", type: 'text', required: false } },
