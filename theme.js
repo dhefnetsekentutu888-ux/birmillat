@@ -379,6 +379,7 @@ window.BirMillatPush = {
             .then(function (result) {
                 if (result.sub) return result.sub;
                 return fetch('/api/push/vapid-public-key').then(function (r) { return r.json(); }).then(function (data) {
+                    if (!data || !data.publicKey) throw new Error('Push notifications are not configured');
                     return result.reg.pushManager.subscribe({
                         userVisibleOnly: true,
                         applicationServerKey: urlBase64ToUint8Array(data.publicKey)
