@@ -549,6 +549,8 @@ body { font-family: 'Inter', sans-serif; }
                         <p id="telegramStatusText" class="settings-row-desc">Tekshirilmoqda...</p>
                     </div>
                     <button class="btn btn-primary btn-zoom settings-row-action" id="telegramLinkBtn" style="display:none;">Ulash</button>
+                    <button class="btn btn-outline settings-row-action" id="telegramChangeBtn" style="display:none;">Almashtirish</button>
+                    <button class="btn btn-outline settings-row-action" id="telegramUnlinkBtn" style="display:none;">Uzish</button>
                 </div>
                 <div class="settings-row">
                     <div class="settings-row-icon"><i class="fas fa-bell"></i></div>
@@ -643,6 +645,83 @@ body { font-family: 'Inter', sans-serif; }
             }
         }
 
+        // ---------- Telegram: link / switch to a new account / unlink ----------
+        // If the account has a phone but no email, password recovery goes through Telegram,
+        // so the unlink confirmation warns about it.
+        let tgOnlyPhoneRecovery = false;
+        function renderTelegramRow(me) {
+            const tgStatus = document.getElementById('telegramStatusText');
+            const linkBtn = document.getElementById('telegramLinkBtn');
+            const changeBtn = document.getElementById('telegramChangeBtn');
+            const unlinkBtn = document.getElementById('telegramUnlinkBtn');
+            tgOnlyPhoneRecovery = !!(me.phone && !me.email);
+            if (me.telegramLinked) {
+                tgStatus.innerHTML = '<i class="fas fa-circle-check" style="color:var(--color-success);"></i> Ulangan — like, xabar va tadbir bildirishnomalarini Telegram orqali olasiz. Telegram akkauntingizni almashtirgan bo\'lsangiz, "Almashtirish"ni bosing.';
+                linkBtn.style.display = 'none';
+                changeBtn.style.display = 'inline-flex';
+                unlinkBtn.style.display = 'inline-flex';
+            } else {
+                tgStatus.textContent = "Ulanmagan. Ulasangiz, maqolangiz yoqtirilganda, yangi xabar kelganda yoki tadbiringizga birov qo'shilganda Telegram orqali xabar olasiz.";
+                linkBtn.style.display = 'inline-flex';
+                changeBtn.style.display = 'none';
+                unlinkBtn.style.display = 'none';
+            }
+        }
+
+        // Refreshes only the Telegram row (loadMe() would also overwrite unsaved edits in the profile form).
+        async function refreshTelegramRow() {
+            try {
+                const res = await fetch('/api/me');
+                if (res.ok) renderTelegramRow(await res.json());
+            } catch (e) { /* ignore: next refresh will catch up */ }
+        }
+
+        let tgPollTimer = null;
+        function pollTelegramRow() {
+            clearInterval(tgPollTimer);
+            let tries = 0;
+            tgPollTimer = setInterval(() => {
+                refreshTelegramRow();
+                if (++tries >= 40) clearInterval(tgPollTimer);   // stop after ~2 minutes
+            }, 3000);
+        }
+
+        async function startTelegramLink(btn) {
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/telegram/link-token', { method: 'POST' });
+                if (!res.ok) throw new Error();
+                const data = await res.json();
+                const w = window.open(data.deepLink, '_blank');
+                if (!w) window.location.href = data.deepLink;   // pop-up blocked (common on phones)
+                pollTelegramRow();
+            } catch (e) {
+                alert("Xatolik yuz berdi. Qaytadan urinib ko'ring.");
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function unlinkTelegram() {
+            let msg = "Telegram akkauntingizni uzmoqchimisiz? Bildirishnomalar Telegramga kelmay qo'yadi. Keyin yangi akkauntni ulashingiz mumkin.";
+            if (tgOnlyPhoneRecovery) {
+                msg += "\n\nDiqqat: hisobingizda email yo'q, parolni tiklash kodi Telegram orqali keladi. Uzgandan keyin yangi Telegramni ulashni unutmang.";
+            }
+            if (!confirm(msg)) return;
+            const btn = document.getElementById('telegramUnlinkBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/telegram/unlink', { method: 'POST' });
+                if (!res.ok) throw new Error();
+                clearInterval(tgPollTimer);
+                await refreshTelegramRow();
+            } catch (e) {
+                alert("Xatolik yuz berdi. Qaytadan urinib ko'ring.");
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
         async function loadMe() {
             try {
                 const res = await fetch('/api/me');
@@ -714,15 +793,7 @@ body { font-family: 'Inter', sans-serif; }
                 currentInterests = me.interests || [];
                 renderViewInterests(currentInterests);
 
-                const tgStatus = document.getElementById('telegramStatusText');
-                const tgBtn = document.getElementById('telegramLinkBtn');
-                if (me.telegramLinked) {
-                    tgStatus.innerHTML = '<i class="fas fa-circle-check" style="color:var(--color-success);"></i> Ulangan — like, xabar va tadbir bildirishnomalarini Telegram orqali olasiz.';
-                    tgBtn.style.display = 'none';
-                } else {
-                    tgStatus.textContent = "Ulanmagan. Ulasangiz, maqolangiz yoqtirilganda, yangi xabar kelganda yoki tadbiringizga birov qo'shilganda Telegram orqali xabar olasiz.";
-                    tgBtn.style.display = 'inline-flex';
-                }
+                renderTelegramRow(me);
 
                 document.getElementById('nameInput').value = me.name || '';
                 document.getElementById('bioInput').value = me.bio || '';
@@ -1040,20 +1111,11 @@ body { font-family: 'Inter', sans-serif; }
         });
 
         populateRegionDropdown();
-        document.getElementById('telegramLinkBtn').addEventListener('click', async () => {
-            const btn = document.getElementById('telegramLinkBtn');
-            btn.disabled = true;
-            try {
-                const res = await fetch('/api/telegram/link-token', { method: 'POST' });
-                if (!res.ok) throw new Error();
-                const data = await res.json();
-                window.open(data.deepLink, '_blank');
-            } catch (e) {
-                alert("Xatolik yuz berdi. Qaytadan urinib ko'ring.");
-            } finally {
-                btn.disabled = false;
-            }
-        });
+        document.getElementById('telegramLinkBtn').addEventListener('click', () => startTelegramLink(document.getElementById('telegramLinkBtn')));
+        document.getElementById('telegramChangeBtn').addEventListener('click', () => startTelegramLink(document.getElementById('telegramChangeBtn')));
+        document.getElementById('telegramUnlinkBtn').addEventListener('click', unlinkTelegram);
+        // Coming back from Telegram: show the new status right away.
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshTelegramRow(); });
 
         // Figures out *why* push isn't available, since "not supported" alone
         // just looks broken — the two real-world causes on mobile are: (1)
