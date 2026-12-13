@@ -3573,7 +3573,7 @@ function seoHead({ canonical, robots, ogType, title, description, image, imageAl
 // Real public activity of the member (same account as the BirMillater).
 async function getBirmillaterContributions(username) {
     const safe = (p) => p.then(r => r.rows).catch(() => []);
-    const [events, articles, volunteer] = await Promise.all([
+    const [events, articles, volunteer, totals] = await Promise.all([
         safe(db.execute({
             sql: `SELECT e.id, e.title, e.event_date FROM events e JOIN users u ON u.id = e.creator_id
                   WHERE u.username = ? COLLATE NOCASE AND e.status = 'approved' ORDER BY e.event_date DESC LIMIT 6`,
@@ -3588,9 +3588,20 @@ async function getBirmillaterContributions(username) {
             sql: `SELECT v.id, v.title, v.created_at FROM volunteer_opportunities v JOIN users u ON u.id = v.creator_id
                   WHERE u.username = ? COLLATE NOCASE AND v.status = 'active' ORDER BY v.created_at DESC LIMIT 6`,
             args: [username]
-        }))
+        })),
+        // Real totals for the profile's statistics (the lists above are capped at 6 each).
+        db.execute({
+            sql: `SELECT
+                    (SELECT COUNT(*) FROM events e JOIN users u ON u.id = e.creator_id WHERE u.username = ? COLLATE NOCASE AND e.status = 'approved') AS events,
+                    (SELECT COUNT(*) FROM articles a JOIN users u ON u.id = a.author_id WHERE u.username = ? COLLATE NOCASE) AS articles,
+                    (SELECT COUNT(*) FROM volunteer_opportunities v JOIN users u ON u.id = v.creator_id WHERE u.username = ? COLLATE NOCASE AND v.status = 'active') AS volunteer`,
+            args: [username, username, username]
+        }).then(r => r.rows[0]).catch(() => null)
     ]);
-    return { events, articles, volunteer };
+    const counts = totals
+        ? { events: Number(totals.events), articles: Number(totals.articles), volunteer: Number(totals.volunteer) }
+        : { events: events.length, articles: articles.length, volunteer: volunteer.length };
+    return { events, articles, volunteer, counts };
 }
 
 function birmillaterAltText(pub) {
@@ -3649,59 +3660,69 @@ function birmillaterProfileSeo(row) {
 function renderBirmillaterProfileBody(pub, contrib, others) {
     const e = seoEsc;
     const photo = seoAbsUrl(pub.photo);
+    const fmtDate = d => (d ? String(d).split('-').reverse().join('.') : '');
+
+    // ---- contact: BirMillat messaging first, then only the links that really exist ----
     const socials = [
         ['linkedin', 'fa-brands fa-linkedin-in', 'LinkedIn'],
         ['instagram', 'fa-brands fa-instagram', 'Instagram'],
         ['telegram', 'fa-brands fa-telegram', 'Telegram']
     ].filter(x => pub[x[0]]).map(x =>
-        `<a class="bd-social" href="${e(pub[x[0]])}" target="_blank" rel="me noopener noreferrer" aria-label="${x[2]}: ${e(pub.name)}"><i class="${x[1]}"></i></a>`
+        `<a class="bd-social" href="${e(pub[x[0]])}" target="_blank" rel="me noopener noreferrer" aria-label="${x[2]}: ${e(pub.name)}"><i class="${x[1]}" aria-hidden="true"></i> ${x[2]}</a>`
     ).join('');
+    const contact = `<section class="bd-contact bd-glass"><h2><i class="fas fa-paper-plane" aria-hidden="true"></i> Bog'lanish</h2>
+                    <a class="bd-write" data-username="${e(pub.username)}" href="/messages?with=${encodeURIComponent(pub.username)}"><i class="fas fa-comment-dots" aria-hidden="true"></i> BirMillat'da yozing</a>
+                    <p class="bd-write-note">${e(pub.name)} bilan BirMillat ichida to'g'ridan-to'g'ri suhbat boshlanadi</p>
+                    ${socials ? `<div class="bd-socials">${socials}</div>` : ''}</section>`;
 
-    const section = (icon, heading, text) => text
-        ? `<section class="bd-section"><h2><i class="fas ${icon}"></i> ${heading}</h2><p>${e(text)}</p></section>` : '';
-    const sections = section('fa-user', 'Men haqimda', pub.about) +
-        section('fa-star', "Mening yo'lim", pub.myWay) +
-        section('fa-trophy', 'Yutuqlari va hissasi', pub.achievements);
+    // ---- written sections (long ones are clamped in the browser, with a "read more" button) ----
+    const textCard = (icon, heading, text) => text
+        ? `<section class="bd-card bd-text"><h2><i class="fas ${icon}" aria-hidden="true"></i> ${heading}</h2><p class="bd-clamp">${e(text)}</p><button type="button" class="bd-more" hidden aria-expanded="false">Davomini o'qish</button></section>` : '';
+    const sections = textCard('fa-user', 'Men haqimda', pub.about) +
+        textCard('fa-star', "Mening yo'lim", pub.myWay) +
+        textCard('fa-trophy', 'Yutuqlari va hissasi', pub.achievements);
 
-    const list = (heading, items, hrefOf, dateOf) => items.length
-        ? `<h3>${heading}</h3><ul class="bd-links">${items.map(it => {
-            const d = dateOf(it);
-            return `<li><a href="${hrefOf(it)}">${e(it.title)}</a>${d ? `<time datetime="${d}">${d}</time>` : ''}</li>`;
-        }).join('')}</ul>` : '';
-    const activity =
-        list('Tashkil qilgan tadbirlar', contrib.events, it => `/events/${it.id}`, it => seoDate(it.event_date)) +
-        list('Maqolalari', contrib.articles, it => `/articles/${it.id}`, it => seoDate(it.created_at)) +
-        list("Volontyorlik e'lonlari", contrib.volunteer, it => `/volunteer/${it.id}`, it => seoDate(it.created_at));
-    const activityBox = activity
-        ? `<section class="bd-section bd-contrib"><h2><i class="fas fa-bolt"></i> BirMillat'dagi faoliyati</h2>${activity}</section>` : '';
+    // ---- BirMillat activity: real totals + one chronological list of what they actually did ----
+    const items = []
+        .concat(contrib.events.map(it => ({ cls: 'ev', label: 'Tadbir', title: it.title, href: `/events/${it.id}`, ts: it.event_date })))
+        .concat(contrib.articles.map(it => ({ cls: 'ar', label: 'Maqola', title: it.title, href: `/articles/${it.id}`, ts: it.created_at })))
+        .concat(contrib.volunteer.map(it => ({ cls: 'vo', label: 'Volontyorlik', title: it.title, href: `/volunteer/${it.id}`, ts: it.created_at })))
+        .sort((x, y) => (Number(y.ts) || 0) - (Number(x.ts) || 0));
+    const actRow = it => {
+        const d = seoDate(it.ts);
+        return `<li class="bd-act"><span class="bd-tag ${it.cls}">${it.label}</span><a href="${it.href}">${e(it.title)}</a>${d ? `<time datetime="${d}">${fmtDate(d)}</time>` : ''}</li>`;
+    };
+    const counts = contrib.counts || {};
+    const stat = (n, label) => n > 0 ? `<div class="bd-stat"><b>${n}</b><span>${label}</span></div>` : '';
+    const stats = stat(counts.events, 'Tashkil qilgan tadbir') + stat(counts.articles, 'Maqola') + stat(counts.volunteer, "Volontyorlik e'loni");
+    const activityBox = items.length
+        ? `<section class="bd-card bd-contrib"><h2><i class="fas fa-bolt" aria-hidden="true"></i> BirMillat'dagi faoliyati</h2>${stats ? `<div class="bd-stats">${stats}</div>` : ''}<ul class="bd-acts">${items.slice(0, 6).map(actRow).join('')}</ul>${items.length > 6 ? `<details class="bd-rest"><summary>Yana ${items.length - 6} ta ko'rsatish</summary><ul class="bd-acts">${items.slice(6).map(actRow).join('')}</ul></details>` : ''}</section>` : '';
 
-    const writeBtn = `
-                <a class="bd-write" data-username="${e(pub.username)}" href="/messages?with=${encodeURIComponent(pub.username)}">
-                    <i class="fas fa-comment-dots"></i> BirMillat'da yozing <i class="fas fa-arrow-right"></i>
-                </a>
-                <p class="bd-write-note">${e(pub.name)} bilan BirMillat ichida to'g'ridan-to'g'ri suhbat boshlanadi</p>`;
-    const cta = `<section class="bd-cta">${writeBtn}${socials ? `<div class="bd-socials">${socials}</div>` : ''}</section>`;
-
+    // ---- other members: compact, clickable ----
     const othersBox = others.length
-        ? `<nav class="bd-others" aria-label="Boshqa BirMillaterlar"><h2>Boshqa BirMillaterlar</h2><ul class="bd-links">${others.map(o =>
-            `<li><a href="/birmillaters/${encodeURIComponent(o.slug)}">${e(o.name)}</a>${o.title ? ` <span class="bd-muted">\u2014 ${e(o.title)}${o.region ? ', ' + e(o.region) : ''}</span>` : ''}</li>`
-        ).join('')}</ul><p><a href="/birmillaters">Barcha BirMillaterlarni ko'rish</a></p></nav>` : '';
+        ? `<nav class="bd-others" aria-label="Boshqa BirMillaterlar"><h2>Boshqa BirMillaterlar</h2><div class="bd-other-grid">${others.map(o => {
+            const ph = seoAbsUrl(o.photo);
+            return `<a class="bd-other" href="/birmillaters/${encodeURIComponent(o.slug)}"><span class="bd-mini${ph ? '' : ' no-img'}"><span class="bd-initials" aria-hidden="true">${e(seoInitials(o.name))}</span>${ph ? `<img src="${e(ph)}" alt="" loading="lazy" width="46" height="46" onerror="this.parentNode.classList.add('no-img');this.remove()">` : ''}</span><span class="bd-other-txt"><b>${e(o.name)}</b>${o.title ? `<span>${e(o.title)}</span>` : ''}${o.region ? `<span>${e(o.region)}</span>` : ''}</span></a>`;
+        }).join('')}</div><p class="bd-all"><a href="/birmillaters">Barcha BirMillaterlarni ko'rish <i class="fas fa-arrow-right" aria-hidden="true"></i></a></p></nav>` : '';
 
     return `
-                <section class="bd-head">
-                    <div class="bd-photo${photo ? '' : ' no-img'}">
-                        <div class="bd-initials" aria-hidden="true">${e(seoInitials(pub.name))}</div>
-                        ${photo ? `<img src="${e(photo)}" alt="${e(birmillaterAltText(pub))}" width="250" height="312" onerror="this.parentNode.classList.add('no-img');this.remove()">` : ''}
-                    </div>
-                    <div class="bd-id">
-                        <h1>${e(pub.name)}</h1>
-                        ${pub.title ? `<p class="bd-role">${e(pub.title)}</p>` : ''}
-                        ${pub.region ? `<p class="bd-region"><i class="fas fa-location-dot"></i> ${e(pub.region)}</p>` : ''}
-                    </div>
-                </section>
-                <div class="bd-sections">${sections}<section class="bd-section bd-rating" id="bdRating" data-slug="${e(pub.slug)}" aria-live="polite"><h2><i class="fas fa-star"></i> Reyting</h2><div class="bdr-body"><p class="bd-muted">Yuklanmoqda…</p></div></section>${activityBox}</div>
-                ${cta}
-                ${othersBox}`;
+                <div class="bd-stage"><div class="bd-grid">
+                    <section class="bd-id-card bd-glass">
+                        <div class="bd-photo${photo ? '' : ' no-img'}">
+                            <div class="bd-initials" aria-hidden="true">${e(seoInitials(pub.name))}</div>
+                            ${photo ? `<img src="${e(photo)}" alt="${e(birmillaterAltText(pub))}" width="140" height="140" onerror="this.parentNode.classList.add('no-img');this.remove()">` : ''}
+                        </div>
+                        <div class="bd-id">
+                            <h1>${e(pub.name)}</h1>
+                            ${pub.title ? `<p class="bd-role"><span class="bd-pill">${e(pub.title)}</span></p>` : ''}
+                            ${pub.region ? `<p class="bd-region"><i class="fas fa-location-dot" aria-hidden="true"></i> ${e(pub.region)}</p>` : ''}
+                            <a class="bd-chip" id="bdRatingChip" href="#bdRating" hidden></a>
+                        </div>
+                    </section>
+                    <div class="bd-main">${sections}${activityBox}<section class="bd-card bd-rating" id="bdRating" data-slug="${e(pub.slug)}" aria-live="polite"><h2><i class="fas fa-star" aria-hidden="true"></i> Reyting</h2><div class="bdr-body"><p class="bd-muted">Yuklanmoqda…</p></div></section></div>
+                    ${contact}
+                    ${othersBox}
+                </div></div>`;
 }
 
 function renderBirmillaterCard(pub) {
