@@ -77,6 +77,12 @@ body { font-family: 'Inter', sans-serif; }
     </div>
 
     <script>
+        // Text written by other members is untrusted: escape it before putting it into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         function getToken() {
             const parts = window.location.pathname.split('/').filter(Boolean);
             return parts[1]; // /checkin/:token
@@ -93,20 +99,20 @@ body { font-family: 'Inter', sans-serif; }
             try {
                 const res = await fetch(`/api/checkin/${token}`, { method: 'POST' });
                 const data = await res.json();
-                if (!res.ok) { card.innerHTML = `<p>${data.error || "Xatolik yuz berdi"}</p>`; return; }
+                if (!res.ok) { card.innerHTML = `<p>${esc(data.error || "Xatolik yuz berdi")}</p>`; return; }
 
                 const name = data.attendee.name || data.attendee.username;
                 if (data.alreadyUsed) {
                     card.innerHTML = `
                         <div class="pass-icon warn"><i class="fas fa-triangle-exclamation"></i></div>
                         <h1>Allaqachon kirgan</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username}</div></div>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)}</div></div>
                         <p>Bu chipta avvalroq ishlatilgan.</p>`;
                 } else {
                     card.innerHTML = `
                         <div class="pass-icon ok"><i class="fas fa-circle-check"></i></div>
                         <h1>Kirishga ruxsat berildi</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username}</div></div>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)}</div></div>
                         <p>Xush kelibsiz!</p>`;
                 }
             } catch (e) {
@@ -137,7 +143,7 @@ body { font-family: 'Inter', sans-serif; }
                     card.innerHTML = `
                         <div class="pass-icon neutral"><i class="fas fa-ticket"></i></div>
                         <h1>Shaxsiy kirish chiptasi</h1>
-                        <p>Bu — "${data.eventTitle}" tadbiriga kirish chiptasi. Uni faqat tashkilotchilar tekshira oladi.</p>`;
+                        <p>Bu — "${esc(data.eventTitle)}" tadbiriga kirish chiptasi. Uni faqat tashkilotchilar tekshira oladi.</p>`;
                     return;
                 }
 
@@ -146,7 +152,7 @@ body { font-family: 'Inter', sans-serif; }
                     card.innerHTML = `
                         <div class="pass-icon ok"><i class="fas fa-circle-check"></i></div>
                         <h1>Kirish qayd etilgan</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username} · ${data.eventTitle}</div></div>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)} · ${esc(data.eventTitle)}</div></div>
                         <p>Bu chipta allaqachon ishlatilgan.</p>`;
                     return;
                 }
@@ -155,7 +161,7 @@ body { font-family: 'Inter', sans-serif; }
                     card.innerHTML = `
                         <div class="pass-icon neutral"><i class="fas fa-clock"></i></div>
                         <h1>Skanerlash yopilgan</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username} · ${data.eventTitle}</div></div>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)} · ${esc(data.eventTitle)}</div></div>
                         <p>Tadbir boshlanganidan 24 soatdan ko'proq vaqt o'tgan, shuning uchun kirishni qayd etib bo'lmaydi.</p>`;
                     return;
                 }
@@ -163,15 +169,15 @@ body { font-family: 'Inter', sans-serif; }
                 if (data.canCheckIn) {
                     card.innerHTML = `
                         <div class="pass-icon neutral"><i class="fas fa-ticket"></i></div>
-                        <h1>${data.eventTitle}</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username}</div></div>
+                        <h1>${esc(data.eventTitle)}</h1>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)}</div></div>
                         <button class="pass-confirm-btn btn-zoom" id="confirmBtn"><i class="fas fa-check"></i> Kirishga ruxsat berish</button>`;
                     document.getElementById('confirmBtn').addEventListener('click', () => confirmCheckin(token));
                 } else {
                     card.innerHTML = `
                         <div class="pass-icon neutral"><i class="fas fa-ticket"></i></div>
-                        <h1>${data.eventTitle}</h1>
-                        <div class="pass-attendee"><div class="name">${name}</div><div class="sub">@${data.attendee.username}</div></div>
+                        <h1>${esc(data.eventTitle)}</h1>
+                        <div class="pass-attendee"><div class="name">${esc(name)}</div><div class="sub">@${esc(data.attendee.username)}</div></div>
                         <p>Sizning chiptangiz — tadbirga kelganingizda buni tashkilotchilarga ko'rsating.</p>`;
                 }
             } catch (e) {
