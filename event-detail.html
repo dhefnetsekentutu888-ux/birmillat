@@ -452,9 +452,9 @@ body { font-family: 'Inter', sans-serif; }
         }
 
         function escapeHtml(str) {
-            const div = document.createElement('div');
-            div.textContent = str == null ? '' : String(str);
-            return div.innerHTML;
+            return String(str == null ? '' : str).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
         }
 
         function fullDateLabel(ts) {
@@ -481,13 +481,13 @@ body { font-family: 'Inter', sans-serif; }
         function teamRowHtml(event) {
             const creatorChip = `
                 <span class="team-chip">
-                    <span class="mini-avatar">${event.creator_photo ? `<img src="${event.creator_photo}" alt="">` : initials(event.creator_name || event.creator_username)}</span>
-                    @${event.creator_username} <span class="role">· Tashkilotchi</span>
+                    <span class="mini-avatar">${event.creator_photo ? `<img src="${escapeHtml(event.creator_photo)}" alt="">` : escapeHtml(initials(event.creator_name || event.creator_username))}</span>
+                    @${escapeHtml(event.creator_username)} <span class="role">· Tashkilotchi</span>
                 </span>`;
             const coordChips = (event.coordinators || []).map(c => `
                 <span class="team-chip">
-                    <span class="mini-avatar">${c.photoUrl ? `<img src="${c.photoUrl}" alt="">` : initials(c.name || c.username)}</span>
-                    @${c.username} <span class="role">· ${escapeHtml(c.roleLabel)}</span>
+                    <span class="mini-avatar">${c.photoUrl ? `<img src="${escapeHtml(c.photoUrl)}" alt="">` : escapeHtml(initials(c.name || c.username))}</span>
+                    @${escapeHtml(c.username)} <span class="role">· ${escapeHtml(c.roleLabel)}</span>
                 </span>`).join('');
             return `<div class="team-row">${creatorChip}${coordChips}</div>`;
         }
@@ -499,7 +499,7 @@ body { font-family: 'Inter', sans-serif; }
                 <div class="map-embed-wrap">
                     <iframe src="https://www.google.com/maps?q=${query}&output=embed" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
                 </div>
-                <a class="map-open-btn" href="${event.map_link || ('https://www.google.com/maps/search/?api=1&query=' + query)}" target="_blank" rel="noopener noreferrer">
+                <a class="map-open-btn" href="${escapeHtml(event.map_link || ('https://www.google.com/maps/search/?api=1&query=' + query))}" target="_blank" rel="noopener noreferrer">
                     <i class="fas fa-diamond-turn-right"></i> Xaritada ochish
                 </a>`;
         }
@@ -611,8 +611,8 @@ body { font-family: 'Inter', sans-serif; }
                 ${isPastEvent ? '<p style="text-align:center; font-size:0.82rem; color:var(--color-text-muted); margin:0.5rem 0 0;">Skanerlash tadbir boshlanganidan keyin 24 soat davomida ochiq.</p>' : ''}`;
             const coordRows = (event.coordinators || []).map(c => `
                 <div class="coord-row">
-                    <span class="mini-avatar">${c.photoUrl ? `<img src="${c.photoUrl}" alt="">` : initials(c.name || c.username)}</span>
-                    <div><div class="coord-name">@${c.username}</div><div class="coord-role">${escapeHtml(c.roleLabel)}</div></div>
+                    <span class="mini-avatar">${c.photoUrl ? `<img src="${escapeHtml(c.photoUrl)}" alt="">` : escapeHtml(initials(c.name || c.username))}</span>
+                    <div><div class="coord-name">@${escapeHtml(c.username)}</div><div class="coord-role">${escapeHtml(c.roleLabel)}</div></div>
                     ${event.isCreator ? `<button class="coord-remove" data-coord-id="${c.id}"><i class="fas fa-trash"></i></button>` : ''}
                 </div>`).join('') || `<p class="empty-note">Hozircha jamoa a'zolari yo'q</p>`;
 
@@ -627,10 +627,10 @@ body { font-family: 'Inter', sans-serif; }
                     : '';
                 return `
                 <a href="/u/${encodeURIComponent(a.username)}" class="coord-row" style="text-decoration:none; color:inherit; align-items:flex-start;">
-                    <span class="mini-avatar">${a.photoUrl ? `<img src="${a.photoUrl}" alt="">` : initials(a.name || a.username)}</span>
+                    <span class="mini-avatar">${a.photoUrl ? `<img src="${escapeHtml(a.photoUrl)}" alt="">` : escapeHtml(initials(a.name || a.username))}</span>
                     <div style="flex:1;">
-                        <div class="coord-name">${a.name || a.username}</div>
-                        <div class="coord-role">@${a.username}</div>
+                        <div class="coord-name">${escapeHtml(a.name || a.username)}</div>
+                        <div class="coord-role">@${escapeHtml(a.username)}</div>
                         ${nameLine}${answerLines}
                     </div>
                 </a>`;
@@ -673,9 +673,9 @@ body { font-family: 'Inter', sans-serif; }
         function carouselHtml(postId, imageUrls) {
             if (!imageUrls || imageUrls.length === 0) return '';
             if (imageUrls.length === 1) {
-                return `<div class="post-media"><img src="${imageUrls[0]}" alt="" loading="lazy"></div>`;
+                return `<div class="post-media"><img src="${escapeHtml(imageUrls[0])}" alt="" loading="lazy"></div>`;
             }
-            const slides = imageUrls.map((url, i) => `<div class="carousel-slide"><img src="${url}" alt="" loading="lazy"></div>`).join('');
+            const slides = imageUrls.map((url, i) => `<div class="carousel-slide"><img src="${escapeHtml(url)}" alt="" loading="lazy"></div>`).join('');
             const dots = imageUrls.map((_, i) => `<span class="carousel-dot${i === 0 ? ' active' : ''}"></span>`).join('');
             return `
                 <div class="post-media carousel" id="carousel-${postId}" data-index="0" data-count="${imageUrls.length}">
@@ -707,7 +707,7 @@ body { font-family: 'Inter', sans-serif; }
                         ${carouselHtml(p.id, p.imageUrls)}
                         <div class="team-post-body">
                             ${p.caption ? `<div class="team-post-caption">${escapeHtml(p.caption)}</div>` : ''}
-                            <div class="team-post-author"><i class="fas fa-user-shield"></i> @${p.author.username}</div>
+                            <div class="team-post-author"><i class="fas fa-user-shield"></i> @${escapeHtml(p.author.username)}</div>
                         </div>
                     </div>`).join('')}</div>`
                 : `<p class="empty-note">Tashkilotchilar hali hech narsa ulashmagan.</p>`;
@@ -734,11 +734,11 @@ body { font-family: 'Inter', sans-serif; }
             const list = reviews.length
                 ? `<div class="review-list">${reviews.map(r => `
                     <div class="review-item">
-                        <span class="mini-avatar">${r.author.photoUrl ? `<img src="${r.author.photoUrl}" alt="">` : initials(r.author.name || r.author.username)}</span>
+                        <span class="mini-avatar">${r.author.photoUrl ? `<img src="${escapeHtml(r.author.photoUrl)}" alt="">` : escapeHtml(initials(r.author.name || r.author.username))}</span>
                         <div class="review-body">
-                            <div class="review-name">@${r.author.username}</div>
+                            <div class="review-name">@${escapeHtml(r.author.username)}</div>
                             ${r.text ? `<div class="review-text">${escapeHtml(r.text)}</div>` : ''}
-                            ${r.imageUrl ? `<img class="review-photo" src="${r.imageUrl}" alt="">` : ''}
+                            ${r.imageUrl ? `<img class="review-photo" src="${escapeHtml(r.imageUrl)}" alt="">` : ''}
                         </div>
                     </div>`).join('')}</div>`
                 : `<p class="empty-note">Hali fikr bildirilmagan.</p>`;
@@ -1328,7 +1328,7 @@ body { font-family: 'Inter', sans-serif; }
                 const badges = `
                     <div class="ev-badges">
                         <span class="ev-badge ${isPastEvent ? 'past' : ''}"><i class="fas ${isPastEvent ? 'fa-calendar-check' : 'fa-calendar-days'}"></i> ${fullDateLabel(event.event_date)}</span>
-                        <span class="ev-badge"><i class="fas fa-tag"></i> ${event.category || 'Tadbir'}</span>
+                        <span class="ev-badge"><i class="fas fa-tag"></i> ${escapeHtml(event.category || 'Tadbir')}</span>
                     </div>`;
 
                 const infoSection = `
@@ -1336,7 +1336,7 @@ body { font-family: 'Inter', sans-serif; }
                         <div class="section-title"><i class="fas fa-circle-info"></i> Ma'lumot</div>
                         <div class="info-row">
                             <div class="info-icon"><i class="fas ${event.mode === 'online' ? 'fa-video' : 'fa-location-dot'}"></i></div>
-                            <div><div class="info-label">Format</div><div class="info-value">${event.mode === 'online' ? 'Onlayn' : (event.location || "Ko'rsatilmagan")}</div></div>
+                            <div><div class="info-label">Format</div><div class="info-value">${event.mode === 'online' ? 'Onlayn' : escapeHtml(event.location || "Ko'rsatilmagan")}</div></div>
                         </div>
                         <div class="info-row">
                             <div class="info-icon"><i class="fas fa-users"></i></div>
@@ -1345,7 +1345,7 @@ body { font-family: 'Inter', sans-serif; }
                         ${event.social_link ? `
                         <div class="info-row">
                             <div class="info-icon"><i class="fas fa-share-nodes"></i></div>
-                            <div><div class="info-label">Ijtimoiy tarmoq</div><div class="info-value"><a href="${event.social_link}" target="_blank" rel="noopener" style="color:var(--color-primary);">Havolani ochish</a></div></div>
+                            <div><div class="info-label">Ijtimoiy tarmoq</div><div class="info-value"><a href="${escapeHtml(event.social_link)}" target="_blank" rel="noopener" style="color:var(--color-primary);">Havolani ochish</a></div></div>
                         </div>` : ''}
                     </div>
                     ${event.mode !== 'online' && event.location ? `
@@ -1363,7 +1363,7 @@ body { font-family: 'Inter', sans-serif; }
                     <a href="/events" class="back-link"><i class="fas fa-arrow-left"></i> Tadbirlar</a>
                     <div class="ev-hero-card">
                         ${badges}
-                        <h1>${event.title}</h1>
+                        <h1>${escapeHtml(event.title)}</h1>
                         ${teamRowHtml(event)}
                     </div>
                     ${isPastEvent ? '' : infoSection}
