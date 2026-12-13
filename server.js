@@ -23,13 +23,92 @@ const httpServer = http.createServer(app);
 const io = new SocketIOServer(httpServer);
 const PORT = process.env.PORT || 3000;
 
+// ---------- Security helpers ----------
+// Escapes text before it is put into HTML that the server builds itself
+// (login / verify / reset-password pages).
+function htmlEsc(v) {
+    const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' };
+    return String(v == null ? '' : v).replace(/[&<>"'`]/g, (c) => map[c]);
+}
+// encodeURIComponent leaves ' untouched, which would break out of a '...' JS string.
+function urlParamSafe(v) {
+    return encodeURIComponent(String(v == null ? '' : v)).replace(/'/g, '%27');
+}
+// Constant-time comparison for secrets / codes (hashing first hides the length too).
+function safeEqual(a, b) {
+    const ha = crypto.createHash('sha256').update(String(a == null ? '' : a)).digest();
+    const hb = crypto.createHash('sha256').update(String(b == null ? '' : b)).digest();
+    return crypto.timingSafeEqual(ha, hb);
+}
+// Best guess at the real visitor IP. The site sits behind Cloudflare and Render, where
+// req.ip can be a proxy address, so prefer the header Cloudflare sets.
+function clientIp(req) {
+    return String(req.get('cf-connecting-ip') || req.ip || 'unknown');
+}
+
+// ---------- Small in-memory rate limiter ----------
+// Counts events per (bucket, key) inside a sliding window. In memory is fine here:
+// one Render instance, and a restart only forgives people, it never locks anyone out.
+const rl = (() => {
+    const store = new Map();   // "bucket|key" -> { hits: [timestamps], windowMs }
+    const id = (bucket, key) => bucket + '|' + key;
+    function live(entry, windowMs, now) {
+        entry.windowMs = windowMs;
+        while (entry.hits.length && now - entry.hits[0] > windowMs) entry.hits.shift();
+        return entry.hits.length;
+    }
+    const api = {
+        count(bucket, key, windowMs) {
+            const e = store.get(id(bucket, key));
+            return e ? live(e, windowMs, Date.now()) : 0;
+        },
+        isBlocked(bucket, key, max, windowMs) { return api.count(bucket, key, windowMs) >= max; },
+        record(bucket, key, windowMs) {
+            const k = id(bucket, key);
+            let e = store.get(k);
+            if (!e) { e = { hits: [], windowMs }; store.set(k, e); }
+            live(e, windowMs, Date.now());
+            e.hits.push(Date.now());
+        },
+        // Records this hit and tells whether it went over the limit.
+        hit(bucket, key, max, windowMs) {
+            api.record(bucket, key, windowMs);
+            return api.count(bucket, key, windowMs) > max;
+        },
+        reset(bucket, key) { store.delete(id(bucket, key)); }
+    };
+    setInterval(() => {
+        const now = Date.now();
+        for (const [k, e] of store) if (!live(e, e.windowMs, now)) store.delete(k);
+    }, 5 * 60 * 1000).unref();
+    return api;
+})();
+
+// Express middleware version for JSON API routes.
+function limit(bucket, max, windowMs, keyFn) {
+    return (req, res, next) => {
+        const key = keyFn ? keyFn(req) : clientIp(req);
+        if (rl.hit(bucket, key, max, windowMs)) {
+            res.set('Retry-After', String(Math.ceil(windowMs / 1000)));
+            return res.status(429).json({ error: "Juda ko'p urinish. Birozdan so'ng qayta urinib ko'ring." });
+        }
+        next();
+    };
+}
+
 // ---------- Web Push (real OS/browser-level notifications, not email/Telegram) ----------
-// Fallback keys included so this works immediately without extra setup —
-// override with VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY in Render's env vars if
-// you ever want to rotate them (would require every user to re-subscribe).
-const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || 'BL_of5M9VI6skJ9Co9D5E9pXdhvFB_ktOmr2hRZfp87Ui7ab2qbsqFMHsHqal2qQ8maoWDcNSR-lQtfNH68R1AQ';
-const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || 'OgoF6jxOXbIYn7ThnxXwoUgF3LBeOkwfzldezcn_mWY';
-webpush.setVapidDetails('mailto:support@birmillat.uz', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+// Keys come ONLY from the environment (Render > Environment). Generate a fresh pair with:
+//     npx web-push generate-vapid-keys
+// Never put them in the code: whoever has the private key can send push messages as the site.
+// Changing the keys means every user has to re-enable notifications once.
+const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
+const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
+const PUSH_ENABLED = !!(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
+if (PUSH_ENABLED) {
+    webpush.setVapidDetails('mailto:support@birmillat.uz', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+} else {
+    console.warn('WARNING: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY are not set - web push notifications are disabled.');
+}
 
 // In-memory storage is fine here — screenshots are forwarded straight to
 // Telegram and never written to disk or the database.
@@ -69,6 +148,7 @@ async function initDb() {
     // (likes, messages, event joins) rather than only ever messaging the admin.
     try { await db.execute(`ALTER TABLE users ADD COLUMN telegram_chat_id TEXT`); } catch (e) {}
     try { await db.execute(`ALTER TABLE users ADD COLUMN telegram_link_token TEXT`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE users ADD COLUMN telegram_link_token_expires INTEGER`); } catch (e) {}
     // Phone-based registration (verified via the Telegram bot instead of SMS).
     try { await db.execute(`ALTER TABLE users ADD COLUMN phone TEXT`); } catch (e) {}
     await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users (phone)`);
@@ -389,6 +469,9 @@ async function initDb() {
         )
     `);
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_verification_email ON verification_codes (email, purpose)`);
+    // Brute-force protection: wrong guesses so far, and (phone signups) which Telegram chat claimed the code.
+    try { await db.execute(`ALTER TABLE verification_codes ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE verification_codes ADD COLUMN claimed_chat_id TEXT`); } catch (e) {}
 
     // Pending registrations: holds username/password while a verification code
     // is outstanding. The real `users` row is only created once the code is
@@ -580,6 +663,10 @@ async function initDb() {
             expires INTEGER NOT NULL
         )
     `);
+    // user_id lets us sign someone out of every device (password reset, block, account deletion).
+    try { await db.execute(`ALTER TABLE sessions ADD COLUMN user_id INTEGER`); } catch (e) {}
+    try { await db.execute(`CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id)`); } catch (e) {}
+    try { await db.execute(`CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires)`); } catch (e) {}
 
     // Direct messages between two users
     await db.execute(`
@@ -695,6 +782,7 @@ async function getUserById(id) {
 // every subscribed device on the site (optionally skipping one user, e.g.
 // an article's own author). Same never-throws contract as sendPushToUser.
 async function broadcastPush({ title, body, link }, excludeUserId) {
+    if (!PUSH_ENABLED) return;
     try {
         const sql = excludeUserId
             ? 'SELECT * FROM push_subscriptions WHERE user_id != ?'
@@ -856,13 +944,33 @@ async function updateUserPasswordByIdentifier(method, identifier, passwordHash) 
 }
 
 function generateSixDigitCode() {
-    return String(Math.floor(100000 + Math.random() * 900000));
+    return String(crypto.randomInt(100000, 1000000));   // crypto-grade, Math.random is predictable
+}
+
+// How often a code may be sent to the same address: max 5 per hour and not twice within 30 seconds.
+// Counted in the database so it still holds after a restart.
+async function codeSendAllowed(identifier, purpose) {
+    const now = Date.now();
+    const r = await db.execute({
+        sql: 'SELECT COUNT(*) AS n, MAX(created_at) AS last FROM verification_codes WHERE email = ? AND purpose = ? AND created_at > ?',
+        args: [identifier, purpose, now - 60 * 60 * 1000]
+    });
+    const row = r.rows[0] || {};
+    if (Number(row.n || 0) >= 5) return false;
+    if (row.last && now - Number(row.last) < 30 * 1000) return false;
+    return true;
 }
 
 async function createVerificationCode(email, purpose) {
     const code = generateSixDigitCode();
     const now = Date.now();
     const expiresAt = now + 15 * 60 * 1000; // 15 minutes
+    // Only the newest code is ever valid. Before this, every request added another
+    // valid code, which made guessing a code far easier.
+    await db.execute({
+        sql: 'UPDATE verification_codes SET used = 1 WHERE email = ? AND purpose = ? AND used = 0',
+        args: [email, purpose]
+    });
     await db.execute({
         sql: `INSERT INTO verification_codes (email, code, purpose, expires_at, used, created_at)
               VALUES (?, ?, ?, ?, 0, ?)`,
@@ -871,18 +979,27 @@ async function createVerificationCode(email, purpose) {
     return code;
 }
 
+const MAX_CODE_ATTEMPTS = 5;
 async function verifyCode(email, code, purpose) {
     const result = await db.execute({
         sql: `SELECT * FROM verification_codes
-              WHERE email = ? AND code = ? AND purpose = ? AND used = 0
-              ORDER BY created_at DESC LIMIT 1`,
-        args: [email, code, purpose]
+              WHERE email = ? AND purpose = ? AND used = 0
+              ORDER BY created_at DESC, id DESC LIMIT 1`,
+        args: [email, purpose]
     });
     const row = result.rows[0];
     if (!row) return { valid: false, reason: 'Kod noto‘g‘ri' };
     if (row.expires_at < Date.now()) return { valid: false, reason: 'Kod muddati tugagan' };
-
-    await db.execute({ sql: 'UPDATE verification_codes SET used = 1 WHERE id = ?', args: [row.id] });
+    if (Number(row.attempts || 0) >= MAX_CODE_ATTEMPTS) {
+        return { valid: false, reason: 'Juda ko‘p noto‘g‘ri urinish. Yangi kod so‘rang.' };
+    }
+    if (!safeEqual(String(code || '').trim(), row.code)) {
+        await db.execute({ sql: 'UPDATE verification_codes SET attempts = attempts + 1 WHERE id = ?', args: [row.id] });
+        return { valid: false, reason: 'Kod noto‘g‘ri' };
+    }
+    // "used = 0" in the WHERE makes this atomic: if two requests race, only one wins.
+    const upd = await db.execute({ sql: 'UPDATE verification_codes SET used = 1 WHERE id = ? AND used = 0', args: [row.id] });
+    if (!upd.rowsAffected) return { valid: false, reason: 'Kod noto‘g‘ri' };
     return { valid: true };
 }
 
@@ -962,6 +1079,41 @@ async function updateUserPhoto(userId, photoUrl) {
     });
 }
 
+// Signs a user out everywhere. Optionally keeps one session (e.g. the one that just changed the password).
+async function destroyUserSessions(userId, exceptSid) {
+    try {
+        if (exceptSid) await db.execute({ sql: 'DELETE FROM sessions WHERE user_id = ? AND sid != ?', args: [userId, exceptSid] });
+        else await db.execute({ sql: 'DELETE FROM sessions WHERE user_id = ?', args: [userId] });
+        // Sessions saved before the user_id column existed: find them by looking inside the JSON.
+        const legacy = await db.execute('SELECT sid, sess FROM sessions WHERE user_id IS NULL');
+        for (const row of legacy.rows) {
+            try {
+                if (JSON.parse(row.sess).userId === userId && row.sid !== exceptSid) {
+                    await db.execute({ sql: 'DELETE FROM sessions WHERE sid = ?', args: [row.sid] });
+                }
+            } catch (e) { /* skip malformed session rows */ }
+        }
+    } catch (err) {
+        console.error('destroyUserSessions failed (non-fatal):', err.message);
+    }
+}
+
+// Housekeeping: expired sessions, old codes and abandoned signups were never cleaned up before.
+async function runMaintenance() {
+    const now = Date.now();
+    try {
+        await db.execute({ sql: 'DELETE FROM sessions WHERE expires < ?', args: [now] });
+        await db.execute({ sql: 'DELETE FROM verification_codes WHERE created_at < ?', args: [now - 24 * 60 * 60 * 1000] });
+        await db.execute({ sql: 'DELETE FROM pending_registrations WHERE created_at < ?', args: [now - 24 * 60 * 60 * 1000] });
+    } catch (err) {
+        console.error('Maintenance job failed (non-fatal):', err.message);
+    }
+}
+function startMaintenanceJobs() {
+    runMaintenance();
+    setInterval(runMaintenance, 60 * 60 * 1000).unref();
+}
+
 async function setUserBlocked(username, blocked) {
     const result = await db.execute({
         sql: 'UPDATE users SET is_blocked = ? WHERE username = ?',
@@ -974,44 +1126,84 @@ async function setUserBlocked(username, blocked) {
         // Sessions store userId inside a JSON blob, so we scan rather than
         // query it directly — sessions tables are small enough that this is fine.
         const user = await getUser(username);
-        if (user) {
-            const sessions = await db.execute('SELECT sid, sess FROM sessions');
-            for (const row of sessions.rows) {
-                try {
-                    const parsed = JSON.parse(row.sess);
-                    if (parsed.userId === user.id) {
-                        await db.execute({ sql: 'DELETE FROM sessions WHERE sid = ?', args: [row.sid] });
-                    }
-                } catch (e) { /* skip malformed session rows */ }
-            }
-        }
+        if (user) await destroyUserSessions(user.id);
     }
 
     return result.rowsAffected > 0;
 }
 
 // ---------- Telegram account linking & per-user notifications ----------
+const TELEGRAM_LINK_TOKEN_TTL_MS = 15 * 60 * 1000;
+
 function generateLinkToken() {
-    return Array.from({ length: 20 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
+    return crypto.randomBytes(16).toString('hex');   // unguessable (Math.random was not)
 }
 
+// Creating a new token replaces any earlier one, so only the newest link ever works.
 async function createTelegramLinkToken(userId) {
     const token = generateLinkToken();
-    await db.execute({ sql: 'UPDATE users SET telegram_link_token = ? WHERE id = ?', args: [token, userId] });
+    await db.execute({
+        sql: 'UPDATE users SET telegram_link_token = ?, telegram_link_token_expires = ? WHERE id = ?',
+        args: [token, Date.now() + TELEGRAM_LINK_TOKEN_TTL_MS, userId]
+    });
     return token;
 }
 
-// Called when someone messages the bot with /start <token>. Links that
-// Telegram chat to whichever website account currently holds this token.
+// Called when someone messages the bot with /start <token>. Links that Telegram chat to the
+// website account that created the token. Rules:
+//  - the token must exist and not be expired,
+//  - one Telegram chat can belong to one profile only,
+//  - if the profile was already linked to a different chat, the new chat REPLACES it
+//    (this is how a person who switched Telegram accounts moves their profile over),
+//    and the old chat is told.
+// Returns { ok: true, user, replacedPrevious } or { ok: false, reason, otherUsername? }.
 async function linkTelegramByToken(token, chatId) {
-    const result = await db.execute({ sql: 'SELECT id, username FROM users WHERE telegram_link_token = ?', args: [token] });
-    const user = result.rows[0];
-    if (!user) return null;
-    await db.execute({
-        sql: 'UPDATE users SET telegram_chat_id = ?, telegram_link_token = NULL WHERE id = ?',
-        args: [String(chatId), user.id]
+    const result = await db.execute({
+        sql: 'SELECT id, username, telegram_chat_id, telegram_link_token_expires FROM users WHERE telegram_link_token = ?',
+        args: [token]
     });
-    return user;
+    const user = result.rows[0];
+    if (!user) return { ok: false, reason: 'invalid' };
+    if (!user.telegram_link_token_expires || Number(user.telegram_link_token_expires) < Date.now()) {
+        await db.execute({ sql: 'UPDATE users SET telegram_link_token = NULL, telegram_link_token_expires = NULL WHERE id = ?', args: [user.id] });
+        return { ok: false, reason: 'expired' };
+    }
+
+    const chat = String(chatId);
+    const other = await db.execute({ sql: 'SELECT username FROM users WHERE telegram_chat_id = ? AND id != ? LIMIT 1', args: [chat, user.id] });
+    if (other.rows[0]) return { ok: false, reason: 'chat_in_use', otherUsername: other.rows[0].username };
+
+    const previous = user.telegram_chat_id ? String(user.telegram_chat_id) : null;
+    await db.execute({
+        sql: 'UPDATE users SET telegram_chat_id = ?, telegram_link_token = NULL, telegram_link_token_expires = NULL WHERE id = ?',
+        args: [chat, user.id]
+    });
+
+    const replacedPrevious = !!(previous && previous !== chat);
+    if (replacedPrevious) {
+        sendTelegramMessageTo(previous,
+            `🔁 <b>@${escapeHtmlForTelegram(user.username)}</b> hisobi boshqa Telegram akkauntga o'tkazildi. Endi bildirishnomalar bu yerga kelmaydi.\\n\\nAgar buni siz qilmagan bo'lsangiz, saytda parolingizni almashtiring va ${SITE_URL}/support orqali yozing.`
+        ).catch(() => {});
+    }
+    return { ok: true, user: { id: user.id, username: user.username }, replacedPrevious };
+}
+
+// Disconnects whichever Telegram chat a profile is linked to. Returns the old chat id (or null).
+async function unlinkTelegramForUser(userId) {
+    const r = await db.execute({ sql: 'SELECT username, telegram_chat_id FROM users WHERE id = ?', args: [userId] });
+    const row = r.rows[0];
+    if (!row) return null;
+    await db.execute({
+        sql: 'UPDATE users SET telegram_chat_id = NULL, telegram_link_token = NULL, telegram_link_token_expires = NULL WHERE id = ?',
+        args: [userId]
+    });
+    const oldChat = row.telegram_chat_id ? String(row.telegram_chat_id) : null;
+    if (oldChat) {
+        sendTelegramMessageTo(oldChat,
+            `🔌 <b>@${escapeHtmlForTelegram(row.username)}</b> hisobi bu Telegramdan uzildi. Endi bildirishnomalar bu yerga kelmaydi.\\n\\nAgar buni siz qilmagan bo'lsangiz, saytda parolingizni almashtiring va ${SITE_URL}/support orqali yozing.`
+        ).catch(() => {});
+    }
+    return oldChat;
 }
 
 // Fire-and-forget notification to a specific user's linked Telegram chat.
@@ -1078,6 +1270,7 @@ async function deletePushSubscriptionByEndpoint(endpoint) {
 // silently, and any failure here must never block the action that
 // triggered it (a like/message/join should always succeed regardless).
 async function sendPushToUser(userId, { title, body, link }) {
+    if (!PUSH_ENABLED) return;
     try {
         const result = await db.execute({ sql: 'SELECT * FROM push_subscriptions WHERE user_id = ?', args: [userId] });
         const payload = JSON.stringify({ title, body, link: link || '/home' });
@@ -2359,10 +2552,18 @@ class TursoStore extends Store {
         const expires = Date.now() + (sessionData.cookie.maxAge || 30 * 24 * 60 * 60 * 1000);
         const sess = JSON.stringify(sessionData);
         db.execute({
-            sql: `INSERT INTO sessions (sid, sess, expires) VALUES (?, ?, ?)
-                  ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expires = excluded.expires`,
-            args: [sid, sess, expires]
+            sql: `INSERT INTO sessions (sid, sess, expires, user_id) VALUES (?, ?, ?, ?)
+                  ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expires = excluded.expires, user_id = excluded.user_id`,
+            args: [sid, sess, expires, sessionData.userId || null]
         })
+            .catch(() => {
+                // Safety net: if the user_id column is somehow missing, never let that break logins.
+                return db.execute({
+                    sql: `INSERT INTO sessions (sid, sess, expires) VALUES (?, ?, ?)
+                          ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expires = excluded.expires`,
+                    args: [sid, sess, expires]
+                });
+            })
             .then(() => callback && callback(null))
             .catch(err => callback && callback(err));
     }
@@ -2377,6 +2578,23 @@ class TursoStore extends Store {
         this.set(sid, sessionData, callback);
     }
 }
+
+// Cheap liveness check for an uptime pinger (see README note on Render's free tier).
+// Placed before the session/body middleware so it never touches the database.
+app.get('/healthz', (req, res) => {
+    res.set('Cache-Control', 'no-store').type('text/plain').send('ok');
+});
+
+// Basic hardening headers on every response.
+app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (process.env.NODE_ENV === 'production') {
+        res.setHeader('Strict-Transport-Security', 'max-age=15552000');
+    }
+    next();
+});
 
 // Session middleware — created once, shared by both Express and Socket.IO below
 app.use(express.urlencoded({ extended: true }));
@@ -2585,12 +2803,11 @@ async function findOrCreateSocialUser(provider, profile) {
     return (await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [id] })).rows[0];
 }
 
-function finishSocialLogin(req, res, user, next) {
+async function finishSocialLogin(req, res, user, next) {
     if (user.is_blocked) {
         return res.send(renderLoginPage('🚫 Hisobingiz bloklangan. Savollar bo‘yicha <a href="/support">shu yerdan</a> murojaat qiling.', true, next));
     }
-    req.session.userId = user.id;
-    req.session.username = user.username;
+    await establishSession(req, user);
     if (user.lang && SUPPORTED_LANGS.includes(user.lang)) {
         res.cookie('bm_lang', user.lang, {
             maxAge: 365 * 24 * 60 * 60 * 1000, httpOnly: false, sameSite: 'lax',
@@ -2636,7 +2853,7 @@ app.get('/auth/google/callback', async (req, res) => {
             sub: g.sub, email: g.email, emailVerified: g.email_verified === true || g.email_verified === 'true',
             name: g.name, picture: g.picture
         });
-        finishSocialLogin(req, res, user, st.next);
+        await finishSocialLogin(req, res, user, st.next);
     } catch (err) {
         console.error('Google sign-in error:', err);
         socialFail(res);
@@ -2700,7 +2917,7 @@ app.post('/auth/apple/callback', async (req, res) => {
             sub: a.sub, email: a.email, emailVerified: a.email_verified === true || a.email_verified === 'true',
             name: fullName, picture: null
         });
-        finishSocialLogin(req, res, user, st.next);
+        await finishSocialLogin(req, res, user, st.next);
     } catch (err) {
         console.error('Apple sign-in error:', err);
         socialFail(res);
@@ -2887,7 +3104,7 @@ function renderLoginPage(message, isError = true, next = '/home') {
         <h2>Xush kelibsiz</h2>
         ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
         <form method=post action=/login>
-            <input type=hidden name=next value="${safeNext}">
+            <input type=hidden name=next value="${htmlEsc(safeNext)}">
             <input name=identifier placeholder="Email, telefon yoki foydalanuvchi nomi" required>
             <div class="pw-field">
                 <input type=password name=password id=password placeholder="Parol" required>
@@ -2936,10 +3153,25 @@ app.get('/', (req, res) => {
 
 function safeNextPath(next) {
     // Only allow internal paths, never an absolute URL — prevents this becoming an open redirect.
-    if (typeof next === 'string' && next.startsWith('/') && !next.startsWith('//')) {
+    // Backslashes and control characters are rejected too: browsers read "/\evil.com" as "//evil.com".
+    if (typeof next === 'string' && next.length <= 500 && next.startsWith('/') && !next.startsWith('//') &&
+        !/[\\\u0000-\u001f\u007f]/.test(next)) {
         return next;
     }
     return '/home';
+}
+
+// Gives the visitor a brand-new session id at the moment they sign in. Without this, a session
+// id planted before login would stay valid afterwards (session fixation).
+function establishSession(req, user) {
+    return new Promise((resolve, reject) => {
+        req.session.regenerate((err) => {
+            if (err) return reject(err);
+            req.session.userId = user.id;
+            req.session.username = user.username;
+            req.session.save((saveErr) => (saveErr ? reject(saveErr) : resolve()));
+        });
+    });
 }
 
 app.get('/login', (req, res) => {
@@ -2948,11 +3180,25 @@ app.get('/login', (req, res) => {
     res.send(renderLoginPage('', true, next));
 });
 
+// Compared against when the username does not exist, so "no such user" takes as long as "wrong password".
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('birmillat-dummy-password', 10);
+const LOGIN_FAIL_MSG = 'Login yoki parol noto‘g‘ri';
+const LOGIN_LOCK_MSG = 'Juda ko‘p urinish. 15 daqiqadan so‘ng qayta urinib ko‘ring.';
+
 app.post('/login', async (req, res) => {
+    const { identifier, password, next } = req.body || {};
+    const safeNext = safeNextPath(next);
     try {
-        const { identifier, password, next } = req.body;
-        const safeNext = safeNextPath(next);
-        const clean = (identifier || '').trim();
+        const clean = String(identifier || '').trim().slice(0, 254);
+        const idKey = clean.toLowerCase();
+        const ip = clientIp(req);
+        const WINDOW = 15 * 60 * 1000;
+        // Failed attempts are counted per account name AND per IP, so neither a slow
+        // guess at one account nor a fast spray across many accounts goes unnoticed.
+        if (rl.isBlocked('login-id', idKey, 8, WINDOW) || rl.isBlocked('login-ip', ip, 40, WINDOW)) {
+            return res.status(429).send(renderLoginPage(LOGIN_LOCK_MSG, true, safeNext));
+        }
+
         let user;
         if (clean.includes('@')) {
             user = await getUserByEmail(clean.toLowerCase());
@@ -2962,9 +3208,15 @@ app.post('/login', async (req, res) => {
             user = await getUserCaseInsensitive(clean);
         }
 
-        if (!user) return res.send(renderLoginPage('Login noto‘g‘ri', true, safeNext));
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) return res.send(renderLoginPage('Parol noto‘g‘ri', true, safeNext));
+        const hash = (user && typeof user.password === 'string' && user.password) ? user.password : DUMMY_PASSWORD_HASH;
+        const match = typeof password === 'string' ? await bcrypt.compare(password, hash) : false;
+        if (!user || !match) {
+            rl.record('login-id', idKey, WINDOW);
+            rl.record('login-ip', ip, WINDOW);
+            // One message for both cases, so the form can't be used to find out which usernames exist.
+            return res.send(renderLoginPage(LOGIN_FAIL_MSG, true, safeNext));
+        }
+        rl.reset('login-id', idKey);
 
         if (user.is_blocked) {
             return res.send(renderLoginPage('🚫 Hisobingiz bloklangan. Savollar bo‘yicha <a href="/support">shu yerdan</a> murojaat qiling.', true, safeNext));
@@ -2974,8 +3226,7 @@ app.post('/login', async (req, res) => {
             return res.redirect(`/verify?email=${encodeURIComponent(user.email)}`);
         }
 
-        req.session.userId = user.id;
-        req.session.username = user.username;
+        await establishSession(req, user);
         if (user.lang && SUPPORTED_LANGS.includes(user.lang)) {
             res.cookie('bm_lang', user.lang, {
                 maxAge: 365 * 24 * 60 * 60 * 1000,
@@ -2987,7 +3238,7 @@ app.post('/login', async (req, res) => {
         res.redirect(safeNext);
     } catch (err) {
         console.error('Login error:', err);
-        res.send(renderLoginPage('Server xatosi, qaytadan urinib ko‘ring', true, safeNextPath(req.body.next)));
+        res.send(renderLoginPage('Server xatosi, qaytadan urinib ko‘ring', true, safeNext));
     }
 });
 
@@ -3031,6 +3282,9 @@ function isValidPhone(phone) {
 
 app.post('/register', async (req, res) => {
     try {
+        if (rl.hit('register-ip', clientIp(req), 30, 60 * 60 * 1000)) {
+            return res.status(429).send(renderRegisterPage('Juda ko‘p urinish. Birozdan so‘ng qayta urinib ko‘ring.', true));
+        }
         const { username, email, phone, password, confirmPassword, regMethod } = req.body;
         const cleanUsername = normalizeUsername(username);
         const method = regMethod === 'phone' ? 'phone' : 'email';
@@ -3084,6 +3338,10 @@ app.post('/register', async (req, res) => {
                 true));
         }
 
+        if (!(await codeSendAllowed(cleanIdentifier, 'register'))) {
+            return res.send(renderRegisterPage('Bu manzilga yaqinda kod yuborilgan. Birozdan so‘ng qayta urinib ko‘ring.', true));
+        }
+
         const hashed = await bcrypt.hash(password, 10);
         await createPendingRegistration(cleanIdentifier, cleanUsername, hashed, method);
         const code = await createVerificationCode(cleanIdentifier, 'register');
@@ -3098,6 +3356,9 @@ app.post('/register', async (req, res) => {
         } else {
             // No SMS is sent — the code is shown on-screen and the person pastes
             // it into the Telegram bot themselves to prove they control that chat.
+            // The code is shown only to THIS browser session (see GET /verify), so someone who just
+            // knows the phone number can't read it.
+            req.session.pendingPhone = cleanIdentifier;
             res.redirect(`/verify?identifier=${encodeURIComponent(cleanIdentifier)}&method=phone`);
         }
     } catch (err) {
@@ -3145,29 +3406,32 @@ function renderVerifyPage(identifier, method, message, isError = true, phoneCode
                 Quyidagi kodni <strong>@BirMillat_support_bot</strong> ga Telegram orqali yuboring:
             </p>
             <div class="phone-code-display">${phoneCode || '------'}</div>
+            <p style="color:var(--color-text-muted); font-size:0.82rem; margin-bottom:0.5rem;">
+                Keyin bot raqamingizni ulashishni so‘raydi — tugmani bosing. Raqam shu sahifadagi ro‘yxatdan o‘tishda kiritilgan raqam bilan bir xil bo‘lishi kerak.
+            </p>
             <a href="https://t.me/BirMillat_support_bot?text=${phoneCode || ''}" target="_blank" rel="noopener" class="bot-link-btn">
                 <i class="fab fa-telegram"></i> Botni ochish
             </a>
             <div class="waiting-status" id="waitingStatus"><i class="fas fa-circle-notch fa-spin"></i> Tasdiqlanishini kutmoqda...</div>
             ${message ? `<div class="message ${msgClass}" style="margin-top:1rem;">${message}</div>` : ''}
             <form method=post action=/verify/resend style="margin-top:0.6rem;">
-                <input type=hidden name=identifier value="${identifier}">
+                <input type=hidden name=identifier value="${htmlEsc(identifier)}">
                 <input type=hidden name=method value="phone">
                 <button type=submit class="resend-link" style="background:none; border:none; color:var(--color-accent); cursor:pointer; width:auto; padding:0;">Yangi kod olish</button>
             </form>
         ` : `
             <p style="color:var(--color-text-muted); font-size:0.9rem; margin-bottom:1rem;">
-                <strong>${identifier}</strong> manziliga 6 xonali kod yubordik.
+                <strong>${htmlEsc(identifier)}</strong> manziliga 6 xonali kod yubordik.
             </p>
             ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
             <form method=post action=/verify id="verifyForm">
-                <input type=hidden name=identifier value="${identifier}">
+                <input type=hidden name=identifier value="${htmlEsc(identifier)}">
                 <input type=hidden name=method value="email">
                 <input name=code class="code-input" placeholder="000000" maxlength=6 inputmode="numeric" required>
                 <button type=submit id="verifySubmitBtn">Tasdiqlash</button>
             </form>
             <form method=post action=/verify/resend>
-                <input type=hidden name=identifier value="${identifier}">
+                <input type=hidden name=identifier value="${htmlEsc(identifier)}">
                 <input type=hidden name=method value="email">
                 <button type=submit class="resend-link" style="background:none; border:none; color:var(--color-accent); cursor:pointer; width:auto; padding:0;">Kodni qayta yuborish</button>
             </form>
@@ -3191,7 +3455,7 @@ function renderVerifyPage(identifier, method, message, isError = true, phoneCode
         // gets created server-side the moment that happens, so this just checks
         // whether it's ready yet and redirects to login once it is.
         (function poll() {
-            fetch('/api/verify-check?identifier=${encodeURIComponent(identifier)}&method=phone')
+            fetch('/api/verify-check?identifier=${urlParamSafe(identifier)}&method=phone')
                 .then(r => r.json())
                 .then(data => {
                     if (data.verified) {
@@ -3211,11 +3475,13 @@ function renderVerifyPage(identifier, method, message, isError = true, phoneCode
 app.get('/verify', async (req, res) => {
     const identifier = (req.query.identifier || req.query.email || '').trim();
     const method = req.query.method === 'phone' ? 'phone' : 'email';
-    if (!identifier) return res.redirect('/register');
+    if (!identifier || !/^[^\s<>"'`]{3,254}$/.test(identifier)) return res.redirect('/register');
 
     if (method === 'phone') {
         const pending = await getPendingRegistration(identifier);
         if (!pending) return res.redirect('/register');
+        // The code is only ever shown to the browser that started this signup.
+        if (!req.session || req.session.pendingPhone !== identifier) return res.redirect('/register');
         const codeResult = await db.execute({
             sql: `SELECT code FROM verification_codes WHERE email = ? AND purpose = 'register' AND used = 0 ORDER BY created_at DESC LIMIT 1`,
             args: [identifier]
@@ -3233,7 +3499,7 @@ app.get('/verify', async (req, res) => {
     const pending = await getPendingRegistration(identifier);
     if (!pending) {
         const existingUser = await getUserByEmail(identifier.toLowerCase());
-        if (existingUser && !existingUser.is_verified) {
+        if (existingUser && !existingUser.is_verified && await codeSendAllowed(identifier.toLowerCase(), 'register')) {
             const code = await createVerificationCode(identifier.toLowerCase(), 'register');
             await sendEmail(identifier.toLowerCase(), 'BirMillat — tasdiqlash kodi', verificationEmailHtml(code));
         }
@@ -3246,8 +3512,12 @@ app.get('/api/verify-check', async (req, res) => {
     try {
         const identifier = (req.query.identifier || '').trim();
         const method = req.query.method === 'phone' ? 'phone' : 'email';
-        if (!identifier) return res.json({ verified: false });
-        const user = method === 'phone' ? await getUserByPhone(identifier) : await getUserByEmail(identifier);
+        // Only answers for the phone signup THIS browser started. Otherwise it would let
+        // anyone test whether a given phone number or email has an account.
+        if (method !== 'phone' || !identifier || !req.session || req.session.pendingPhone !== identifier) {
+            return res.json({ verified: false });
+        }
+        const user = await getUserByPhone(identifier);
         res.json({ verified: !!(user && user.is_verified) });
     } catch (err) {
         console.error('api/verify-check error:', err);
@@ -3257,11 +3527,19 @@ app.get('/api/verify-check', async (req, res) => {
 
 app.post('/verify', async (req, res) => {
     try {
-        const identifier = (req.body.identifier || req.body.email || '').trim().toLowerCase();
+        const identifier = (req.body.identifier || req.body.email || '').trim().toLowerCase().slice(0, 254);
         const code = (req.body.code || '').trim();
+
+        const ip = clientIp(req);
+        const WINDOW = 15 * 60 * 1000;
+        if (rl.isBlocked('verify-id', identifier, 10, WINDOW) || rl.isBlocked('verify-ip', ip, 40, WINDOW)) {
+            return res.status(429).send(renderVerifyPage(identifier, 'email', 'Juda ko‘p urinish. 15 daqiqadan so‘ng qayta urinib ko‘ring.', true));
+        }
 
         const result = await verifyCode(identifier, code, 'register');
         if (!result.valid) {
+            rl.record('verify-id', identifier, WINDOW);
+            rl.record('verify-ip', ip, WINDOW);
             return res.send(renderVerifyPage(identifier, 'email', result.reason, true));
         }
 
@@ -3277,9 +3555,11 @@ app.post('/verify', async (req, res) => {
             if (!existingUser) {
                 return res.send(renderVerifyPage(identifier, 'email', 'So‘rov muddati tugagan. Iltimos, qaytadan ro‘yxatdan o‘ting.', true));
             }
+            if (existingUser.is_verified || existingUser.is_blocked) {
+                return res.send(renderVerifyPage(identifier, 'email', 'So‘rov muddati tugagan. Iltimos, tizimga kiring.', true));
+            }
             await markUserVerified(identifier);
-            req.session.userId = existingUser.id;
-            req.session.username = existingUser.username;
+            await establishSession(req, existingUser);
             return res.redirect('/home');
         }
 
@@ -3295,8 +3575,7 @@ app.post('/verify', async (req, res) => {
         const userId = await createUserSafely(pending.username, identifier, null, pending.password_hash);
         await deletePendingRegistration(identifier);
 
-        req.session.userId = userId;
-        req.session.username = pending.username;
+        await establishSession(req, { id: userId, username: pending.username });
         res.redirect('/home');
     } catch (err) {
         console.error('Verify error:', err);
@@ -3306,34 +3585,42 @@ app.post('/verify', async (req, res) => {
 
 app.post('/verify/resend', async (req, res) => {
     try {
-        const identifier = (req.body.identifier || req.body.email || '').trim().toLowerCase();
+        const identifier = (req.body.identifier || req.body.email || '').trim().toLowerCase().slice(0, 254);
         const method = req.body.method === 'phone' ? 'phone' : 'email';
+        if (!identifier) return res.redirect('/register');
+        const tooMany = 'Juda ko‘p so‘rov. Birozdan so‘ng qayta urinib ko‘ring.';
+        if (rl.hit('resend-ip', clientIp(req), 20, 60 * 60 * 1000)) {
+            return res.status(429).send(renderVerifyPage(identifier, method, tooMany, true));
+        }
+
         const pending = await getPendingRegistration(identifier);
-        if (!pending) {
-            // Same existing-account fallback as the GET handler — without this,
-            // resend silently died here for any account that wasn't mid-registration,
-            // never calling sendEmail at all.
-            const existingUser = method === 'email' ? await getUserByEmail(identifier) : await getUserByPhone(identifier);
-            if (!existingUser) {
-                return res.send(renderVerifyPage(identifier, method, 'So‘rov muddati tugagan. Iltimos, qaytadan ro‘yxatdan o‘ting.', true));
+
+        if (method === 'phone') {
+            // Phone codes are shown on screen, so only to the browser that started this signup.
+            if (!pending || !req.session || req.session.pendingPhone !== identifier) return res.redirect('/register');
+            if (!(await codeSendAllowed(identifier, 'register'))) {
+                return res.redirect(`/verify?identifier=${encodeURIComponent(identifier)}&method=phone`);
             }
             const code = await createVerificationCode(identifier, 'register');
-            if (method === 'phone') {
-                if (existingUser.telegram_chat_id) await sendTelegramMessageTo(existingUser.telegram_chat_id, `Tasdiqlash kodingiz: <b>${code}</b>`);
-                return res.send(renderVerifyPage(identifier, 'phone', 'Yangi kod tayyor', false, code));
-            }
-            await sendEmail(identifier, 'BirMillat — tasdiqlash kodi', verificationEmailHtml(code));
-            return res.send(renderVerifyPage(identifier, 'email', 'Yangi kod yuborildi', false));
-        }
-        const code = await createVerificationCode(identifier, 'register');
-        if (method === 'phone') {
             return res.send(renderVerifyPage(identifier, 'phone', 'Yangi kod tayyor', false, code));
         }
+
+        if (!pending) {
+            // An existing account that never finished verifying its email.
+            const existingUser = await getUserByEmail(identifier);
+            if (!existingUser || existingUser.is_verified) {
+                return res.send(renderVerifyPage(identifier, 'email', 'So‘rov muddati tugagan. Iltimos, qaytadan ro‘yxatdan o‘ting.', true));
+            }
+        }
+        if (!(await codeSendAllowed(identifier, 'register'))) {
+            return res.send(renderVerifyPage(identifier, 'email', tooMany, true));
+        }
+        const code = await createVerificationCode(identifier, 'register');
         await sendEmail(identifier, 'BirMillat — tasdiqlash kodi', verificationEmailHtml(code));
         res.send(renderVerifyPage(identifier, 'email', 'Yangi kod yuborildi', false));
     } catch (err) {
         console.error('Resend code error:', err);
-        res.send(renderVerifyPage(req.body.email || '', 'Server xatosi', true));
+        res.send(renderVerifyPage(req.body.identifier || req.body.email || '', 'email', 'Server xatosi', true));
     }
 });
 
@@ -4604,10 +4891,10 @@ function renderResetPasswordPage(identifier, method, message, isError = true) {
     <body class="auth-shell"><div class="auth-card">
         ${AUTH_LOGO_SVG}
         <h2>Yangi parol o'rnatish</h2>
-        <p style="color:var(--color-text-muted); font-size:0.9rem; margin-bottom:1rem;">${isPhone ? `<strong>${identifier}</strong> raqamiga bog'langan Telegram orqali yuborilgan kodni kiriting.` : `<strong>${identifier}</strong> manziliga yuborilgan kodni kiriting.`}</p>
+        <p style="color:var(--color-text-muted); font-size:0.9rem; margin-bottom:1rem;">${isPhone ? `<strong>${htmlEsc(identifier)}</strong> raqamiga bog'langan Telegram orqali yuborilgan kodni kiriting.` : `<strong>${htmlEsc(identifier)}</strong> manziliga yuborilgan kodni kiriting.`}</p>
         ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
         <form method=post action=/reset-password>
-            <input type=hidden name=email value="${identifier}">
+            <input type=hidden name=email value="${htmlEsc(identifier)}">
             <input type=hidden name=method value="${method}">
             <input name=code class="code-input" placeholder="000000" maxlength=6 inputmode="numeric" required>
             <input type=password name=password placeholder="Yangi parol (kamida 8 belgi)" minlength=8 required>
@@ -4624,6 +4911,9 @@ app.get('/forgot-password', (req, res) => {
 app.post('/forgot-password', async (req, res) => {
     try {
         const method = req.body.regMethod === 'phone' ? 'phone' : 'email';
+        if (rl.hit('forgot-ip', clientIp(req), 20, 60 * 60 * 1000)) {
+            return res.status(429).send(renderForgotPasswordPage('Juda ko‘p urinish. Birozdan so‘ng qayta urinib ko‘ring.', true, method));
+        }
 
         if (method === 'phone') {
             const phone = normalizePhone(req.body.phone || '');
@@ -4631,7 +4921,7 @@ app.post('/forgot-password', async (req, res) => {
 
             // Same generic message either way — this endpoint shouldn't
             // reveal which phone numbers are registered.
-            if (user && user.telegram_chat_id) {
+            if (user && user.telegram_chat_id && await codeSendAllowed(phone, 'reset')) {
                 const code = await createVerificationCode(phone, 'reset');
                 await sendTelegramMessageTo(user.telegram_chat_id,
                     `🔐 <b>BirMillat — parolni tiklash kodi</b>\n\nKodingiz: <b>${code}</b>\n\nBu kod 15 daqiqa amal qiladi. Agar bu so'rovni siz yubormagan bo'lsangiz, xabarni e'tiborsiz qoldiring.`);
@@ -4651,7 +4941,7 @@ app.post('/forgot-password', async (req, res) => {
 
         // Always show the same message whether or not the email exists,
         // so this endpoint can't be used to check which emails are registered.
-        if (user) {
+        if (user && await codeSendAllowed(email, 'reset')) {
             const code = await createVerificationCode(email, 'reset');
             await sendEmail(email, 'BirMillat — parolni tiklash kodi', verificationEmailHtml(code));
         }
@@ -4671,15 +4961,23 @@ app.post('/reset-password', async (req, res) => {
             : (req.body.email || '').trim().toLowerCase();
         const { code, password, confirmPassword } = req.body;
 
-        if (password.length < 8) {
+        if (typeof password !== 'string' || password.length < 8) {
             return res.send(renderResetPasswordPage(identifier, method, 'Parol kamida 8 belgi bo‘lishi kerak', true));
         }
         if (password !== confirmPassword) {
             return res.send(renderResetPasswordPage(identifier, method, 'Parollar mos kelmadi', true));
         }
 
+        const ip = clientIp(req);
+        const WINDOW = 15 * 60 * 1000;
+        if (rl.isBlocked('reset-id', identifier, 10, WINDOW) || rl.isBlocked('reset-ip', ip, 40, WINDOW)) {
+            return res.status(429).send(renderResetPasswordPage(identifier, method, 'Juda ko‘p urinish. 15 daqiqadan so‘ng qayta urinib ko‘ring.', true));
+        }
+
         const result = await verifyCode(identifier, code, 'reset');
         if (!result.valid) {
+            rl.record('reset-id', identifier, WINDOW);
+            rl.record('reset-ip', ip, WINDOW);
             return res.send(renderResetPasswordPage(identifier, method, result.reason, true));
         }
 
@@ -4690,6 +4988,10 @@ app.post('/reset-password', async (req, res) => {
         // separately afterward. This also unsticks any pre-existing account
         // that predates the deferred-verification registration flow.
         await markUserVerifiedByIdentifier(method, identifier);
+
+        // A new password must also end every session that was opened with the old one.
+        const resetUser = method === 'phone' ? await getUserByPhone(identifier) : await getUserByEmail(identifier);
+        if (resetUser) await destroyUserSessions(resetUser.id);
 
         res.send(renderLoginPage('Parolingiz yangilandi. Endi kirishingiz mumkin.', false));
     } catch (err) {
@@ -5100,13 +5402,30 @@ app.get('/api/me', async (req, res) => {
 
 const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME || 'BirMillat_support_bot';
 
-app.post('/api/telegram/link-token', async (req, res) => {
+const tgUserKey = (req) => String(req.session.userId || clientIp(req));
+
+app.post('/api/telegram/link-token', limit('tg-link-token', 10, 10 * 60 * 1000, tgUserKey), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
+        // Works for a first link AND for switching to a new Telegram account: whoever opens this
+        // link in Telegram and presses Start becomes the profile's Telegram (see linkTelegramByToken).
         const token = await createTelegramLinkToken(req.session.userId);
-        res.json({ success: true, deepLink: `https://t.me/${TELEGRAM_BOT_USERNAME}?start=${token}` });
+        res.json({ success: true, deepLink: `https://t.me/${TELEGRAM_BOT_USERNAME}?start=${token}`, expiresInMinutes: 15 });
     } catch (err) {
         console.error('api/telegram/link-token error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Lets a member disconnect their Telegram (e.g. the old account is lost or they changed it),
+// after which they can link a new one.
+app.post('/api/telegram/unlink', limit('tg-unlink', 10, 10 * 60 * 1000, tgUserKey), async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        await unlinkTelegramForUser(req.session.userId);
+        res.json({ success: true });
+    } catch (err) {
+        console.error('api/telegram/unlink error:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
@@ -5150,6 +5469,7 @@ app.post('/api/notifications/read-all', async (req, res) => {
 
 // ---------- Web Push subscription management ----------
 app.get('/api/push/vapid-public-key', (req, res) => {
+    if (!PUSH_ENABLED) return res.status(503).json({ error: 'Push notifications are not configured', publicKey: null });
     res.json({ publicKey: VAPID_PUBLIC_KEY });
 });
 
@@ -5618,7 +5938,7 @@ app.post('/api/profile/looking-for', async (req, res) => {
 
 // Add an email to an account that was registered by phone (so email was
 // never set). Two steps: request a code to the new address, then confirm it.
-app.post('/api/profile/add-email/request', async (req, res) => {
+app.post('/api/profile/add-email/request', limit('add-email-req', 5, 60 * 60 * 1000, (req) => String(req.session.userId || clientIp(req))), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
         const email = (req.body.email || '').trim().toLowerCase();
@@ -5631,6 +5951,9 @@ app.post('/api/profile/add-email/request', async (req, res) => {
         const existing = await getUserByEmail(email);
         if (existing) return res.status(400).json({ error: 'Bu email allaqachon ishlatilmoqda' });
 
+        if (!(await codeSendAllowed(`add_email:${req.session.userId}:${email}`, 'add_email'))) {
+            return res.status(429).json({ error: "Juda ko'p urinish. Birozdan so'ng qayta urinib ko'ring." });
+        }
         const code = await createVerificationCode(`add_email:${req.session.userId}:${email}`, 'add_email');
         await sendEmail(email, 'BirMillat — email qo\'shish', verificationEmailHtml(code));
         res.json({ success: true });
@@ -5640,7 +5963,7 @@ app.post('/api/profile/add-email/request', async (req, res) => {
     }
 });
 
-app.post('/api/profile/add-email/confirm', async (req, res) => {
+app.post('/api/profile/add-email/confirm', limit('add-email-confirm', 15, 15 * 60 * 1000, (req) => String(req.session.userId || clientIp(req))), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
         const email = (req.body.email || '').trim().toLowerCase();
@@ -6629,8 +6952,20 @@ async function sendToAllAdmins(sendOne) {
     return { primary: primary ? primary.result : null, copies: results };
 }
 
-async function sendTelegramMessage(text) {
-    return (await sendToAllAdmins(chatId => sendTelegramMessageTo(chatId, text))).primary;
+async function sendTelegramMessage(text, replyMarkup) {
+    return (await sendToAllAdmins(chatId => sendTelegramMessageTo(chatId, text, replyMarkup))).primary;
+}
+
+// Removes the buttons from a message once they have been used.
+async function clearInlineKeyboard(chatId, messageId) {
+    if (!TELEGRAM_BOT_TOKEN) return;
+    try {
+        await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } })
+        });
+    } catch (err) { /* cosmetic only */ }
 }
 
 async function sendTelegramPhoto(buffer, filename, caption) {
@@ -6707,7 +7042,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
     res.sendStatus(200);
 
     const headerToken = req.get('X-Telegram-Bot-Api-Secret-Token');
-    if (headerToken !== TELEGRAM_WEBHOOK_SECRET) {
+    if (!safeEqual(headerToken, TELEGRAM_WEBHOOK_SECRET)) {
         console.warn('Telegram webhook: secret token mismatch, ignoring request');
         return;
     }
@@ -6719,6 +7054,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
             const cbChatId = String(callbackQuery.message.chat.id);
             const cbMessageId = callbackQuery.message.message_id;
             const data = callbackQuery.data || '';
+            let cbToast;   // small pop-up shown to whoever tapped the button
 
             if (data === 'menu:main') {
                 await editTelegramMessage(cbChatId, cbMessageId, botMainMenuText(), botMainMenuKeyboard());
@@ -6728,7 +7064,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                     botFaqListKeyboard());
             } else if (data === 'menu:link') {
                 await editTelegramMessage(cbChatId, cbMessageId,
-                    `🔗 <b>Hisobni ulash</b>\n\nSaytdagi <b>Profil</b> sahifasiga o'ting va "Telegram ulash" tugmasini bosing — sizni shu botga qaytarib yuboradi va avtomatik ulanadi.\n\n${SITE_URL}/profile`,
+                    `🔗 <b>Hisobni ulash</b>\n\nSaytdagi <b>Profil</b> sahifasiga o'ting va "Telegram ulash" tugmasini bosing — sizni shu botga qaytarib yuboradi va avtomatik ulanadi.\n\nTelegram akkauntingizni almashtirgan bo'lsangiz, profilda "Almashtirish" tugmasini bosing. Eski akkauntdan uzish uchun unda /unlink yuboring.\n\n${SITE_URL}/profile`,
                     { inline_keyboard: [[{ text: '⬅️ Bosh menyu', callback_data: 'menu:main' }]] });
             } else if (data === 'menu:help') {
                 await editTelegramMessage(cbChatId, cbMessageId,
@@ -6745,9 +7081,36 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 await handleUserCertCallback(cbChatId, data);
             } else if (data.startsWith('cert:') && isTelegramAdmin(cbChatId)) {
                 await handleCertCallback(cbChatId, cbMessageId, data);
+            } else if (data.startsWith('evt:')) {
+                // Event approve / reject buttons. Only an admin's own Telegram account counts
+                // (checked on the tapper, not on the chat, so group chats can't be abused).
+                const tapperId = String((callbackQuery.from && callbackQuery.from.id) || '');
+                const [, decision, idStr] = data.split(':');
+                const eventId = Number(idStr);
+                if (!isTelegramAdmin(tapperId)) {
+                    cbToast = 'Ruxsat yo‘q';
+                } else if (!['approve', 'reject'].includes(decision) || !Number.isInteger(eventId)) {
+                    cbToast = 'Noto‘g‘ri buyruq';
+                } else {
+                    const event = await getEventById(eventId);
+                    if (!event) {
+                        cbToast = 'Tadbir topilmadi';
+                    } else if (event.status !== 'pending') {
+                        cbToast = `Allaqachon ko'rib chiqilgan (${event.status})`;
+                        await clearInlineKeyboard(cbChatId, cbMessageId);
+                    } else {
+                        const r = await applyEventDecision(eventId, decision);
+                        cbToast = decision === 'approve' ? '✅ Tasdiqlandi' : '❌ Rad etildi';
+                        await clearInlineKeyboard(cbChatId, cbMessageId);
+                        await sendTelegramMessageTo(cbChatId, decision === 'approve'
+                            ? `✅ Tadbir tasdiqlandi: <b>${escapeHtmlForTelegram(event.title)}</b>\nSana: ${r.dateStr}\n` +
+                              (r.isPast ? `⚠️ Bu sana allaqachon o'tgan — tadbir "Tashkil qilingan tadbirlar" bo'limida ko'rinadi.` : `Tadbir "Kelayotgan tadbirlar" bo'limida darhol ko'rinadi.`)
+                            : `❌ Tadbir rad etildi: <b>${escapeHtmlForTelegram(event.title)}</b>`);
+                    }
+                }
             }
 
-            await answerCallbackQuery(callbackQuery.id);
+            await answerCallbackQuery(callbackQuery.id, cbToast);
         } catch (err) {
             console.error('Telegram callback_query error:', err);
         }
@@ -6767,23 +7130,115 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
         // fallback, so it never accidentally gets forwarded to the admin instead.
         const startMatch = (message.text || '').trim().match(/^\/start\s+(\S+)/);
         if (startMatch) {
-            const linkedUser = await linkTelegramByToken(startMatch[1], fromChatId);
-            if (linkedUser) {
+            const link = await linkTelegramByToken(startMatch[1], fromChatId);
+            if (link.ok) {
                 await sendTelegramMessageTo(fromChatId,
-                    `✅ Telegram hisobingiz @${escapeHtmlForTelegram(linkedUser.username)} bilan ulandi! Endi like, xabar va tadbir bildirishnomalarini shu yerda olasiz.`);
+                    `✅ Telegram hisobingiz @${escapeHtmlForTelegram(link.user.username)} bilan ulandi! Endi like, xabar va tadbir bildirishnomalarini shu yerda olasiz.` +
+                    (link.replacedPrevious ? `\n\n🔁 Eski Telegram akkauntingiz uzildi.` : '') +
+                    `\n\nUzish kerak bo'lsa: /unlink`);
+            } else if (link.reason === 'chat_in_use') {
+                await sendTelegramMessageTo(fromChatId,
+                    `⚠️ Bu Telegram allaqachon <b>@${escapeHtmlForTelegram(link.otherUsername)}</b> hisobiga ulangan.\n\nUni uzish uchun shu yerda /unlink yuboring, so'ng profilingizdagi tugmani qaytadan bosing.`);
+            } else if (link.reason === 'expired') {
+                await sendTelegramMessageTo(fromChatId, "❌ Havola muddati tugagan (15 daqiqa). Profilingizdan yangi havola oling.");
             } else {
-                await sendTelegramMessageTo(fromChatId, "❌ Havola muddati tugagan yoki noto'g'ri. Profilingizdan qaytadan urinib ko'ring.");
+                await sendTelegramMessageTo(fromChatId, "❌ Havola noto'g'ri yoki allaqachon ishlatilgan. Profilingizdan qaytadan urinib ko'ring.");
             }
             return;
         }
 
-        // ---------- Phone registration: bare 6-digit code from ANY sender ----------
-        // The person registered with a phone number, saw a code on-screen, and
-        // pasted it here to prove they control this Telegram chat — that's the
-        // whole "verification" for phone signups, no SMS involved. Also handled
-        // before admin/support routing for the same reason as /start above.
+        // ---------- /unlink: disconnect this Telegram chat from its BirMillat profile ----------
+        if (/^\/unlink(@\w+)?$/i.test((message.text || '').trim())) {
+            const linked = await db.execute({ sql: 'SELECT username FROM users WHERE telegram_chat_id = ?', args: [fromChatId] });
+            if (!linked.rows.length) {
+                await sendTelegramMessageTo(fromChatId, "Bu Telegram hech qaysi BirMillat hisobiga ulanmagan.");
+                return;
+            }
+            await db.execute({
+                sql: 'UPDATE users SET telegram_chat_id = NULL, telegram_link_token = NULL, telegram_link_token_expires = NULL WHERE telegram_chat_id = ?',
+                args: [fromChatId]
+            });
+            const names = linked.rows.map(r => '@' + escapeHtmlForTelegram(r.username)).join(', ');
+            await sendTelegramMessageTo(fromChatId,
+                `🔌 Telegram ${names} hisobidan uzildi.\n\nYangi akkauntni ulash uchun: ${SITE_URL}/profile → Telegram → "Ulash".`);
+            return;
+        }
+
+        // ---------- Phone signup, step 2: the person shares THEIR OWN contact ----------
+        // Typing a code only proves they can see the website. Sharing the contact through Telegram's
+        // button proves the Telegram account really owns that phone number (Telegram fills in
+        // contact.user_id itself, so it can't be faked by typing a number).
+        if (message.contact) {
+            const removeKb = { remove_keyboard: true };
+            const contact = message.contact;
+            if (!contact.user_id || !message.from || String(contact.user_id) !== String(message.from.id)) {
+                await sendTelegramMessageTo(fromChatId, "❌ Iltimos, pastdagi tugma orqali <b>o'zingizning</b> raqamingizni ulashing (boshqa odamning kontaktini emas).");
+                return;
+            }
+            const claimed = await db.execute({
+                sql: `SELECT * FROM verification_codes WHERE claimed_chat_id = ? AND purpose = 'register' AND used = 0
+                      ORDER BY created_at DESC, id DESC LIMIT 1`,
+                args: [fromChatId]
+            });
+            const codeRow = claimed.rows[0];
+            if (!codeRow || codeRow.expires_at < Date.now()) {
+                await sendTelegramMessageTo(fromChatId, "Avval saytda ko'rsatilgan 6 xonali kodni shu yerga yuboring, so'ng raqamingizni ulashing.", removeKb);
+                return;
+            }
+            const identifier = codeRow.email; // the phone number typed on the website
+            const typedDigits = String(identifier).replace(/\D/g, '');
+            const sharedDigits = String(contact.phone_number || '').replace(/\D/g, '');
+            // Telegram gives the full international number; the person may have typed it without the country code.
+            const sameNumber = typedDigits.length >= 9 && (sharedDigits === typedDigits || sharedDigits.endsWith(typedDigits));
+            if (!sameNumber) {
+                await sendTelegramMessageTo(fromChatId, "❌ Ulashilgan raqam saytda kiritilgan raqamga mos kelmadi. Saytga qaytib, o'z raqamingiz bilan qaytadan ro'yxatdan o'ting.", removeKb);
+                return;
+            }
+            const pending = await getPendingRegistration(identifier);
+            if (!pending || pending.method !== 'phone') {
+                await sendTelegramMessageTo(fromChatId, "❌ Ro'yxatdan o'tish so'rovi topilmadi yoki muddati tugagan. Saytdan qaytadan boshlang.", removeKb);
+                return;
+            }
+            const result = await verifyCode(identifier, codeRow.code, 'register');
+            if (!result.valid) {
+                await sendTelegramMessageTo(fromChatId, "❌ " + result.reason, removeKb);
+                return;
+            }
+
+            const existingUsername = await getUser(pending.username);
+            const existingPhone = await getUserByPhone(identifier);
+            if (existingUsername || existingPhone) {
+                await deletePendingRegistration(identifier);
+                await sendTelegramMessageTo(fromChatId, "❌ Bu foydalanuvchi nomi yoki raqam allaqachon band. Saytda qaytadan ro'yxatdan o'ting.", removeKb);
+                return;
+            }
+
+            const userId = await createUserSafely(pending.username, null, identifier, pending.password_hash);
+            await deletePendingRegistration(identifier);
+            // Link this chat for notifications and password reset, unless it already belongs to another profile.
+            const chatTaken = await db.execute({ sql: 'SELECT username FROM users WHERE telegram_chat_id = ? LIMIT 1', args: [fromChatId] });
+            let linkNote = '';
+            if (chatTaken.rows[0]) {
+                linkNote = `\n\n⚠️ Bu Telegram allaqachon @${escapeHtmlForTelegram(chatTaken.rows[0].username)} hisobiga ulangan, shuning uchun yangi hisobga ulanmadi. Keyinroq profilingizdan ulashingiz mumkin.`;
+            } else {
+                await db.execute({ sql: 'UPDATE users SET telegram_chat_id = ? WHERE id = ?', args: [fromChatId, userId] });
+            }
+
+            await sendTelegramMessageTo(fromChatId,
+                `✅ Tasdiqlandi! @${escapeHtmlForTelegram(pending.username)} hisobingiz yaratildi. Endi saytga kirishingiz mumkin.${linkNote}`, removeKb);
+            return;
+        }
+
+        // ---------- Phone signup, step 1: bare 6-digit code from ANY sender ----------
+        // The person registered with a phone number and saw this code on-screen. Sending it here ties
+        // this chat to that signup; the account is only created after step 2 (sharing the contact).
         const codeMatch = (message.text || '').trim().match(/^\/?verify\s+(\d{6})$/i) || (message.text || '').trim().match(/^(\d{6})$/);
         if (codeMatch) {
+            // Guessing codes through the bot is limited too.
+            if (rl.hit('tg-code-chat', fromChatId, 10, 10 * 60 * 1000)) {
+                await sendTelegramMessageTo(fromChatId, "⏳ Juda ko'p urinish. Birozdan so'ng qayta urinib ko'ring.");
+                return;
+            }
             const code = codeMatch[1];
             const codeRow = await findActiveCodeByCodeOnly(code, 'register');
             if (!codeRow) {
@@ -6796,28 +7251,10 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 await sendTelegramMessageTo(fromChatId, "❌ Bu kod telefon orqali ro'yxatdan o'tish uchun emas.");
                 return;
             }
-
-            const result = await verifyCode(identifier, code, 'register');
-            if (!result.valid) {
-                await sendTelegramMessageTo(fromChatId, "❌ " + result.reason);
-                return;
-            }
-
-            const existingUsername = await getUser(pending.username);
-            const existingPhone = await getUserByPhone(identifier);
-            if (existingUsername || existingPhone) {
-                await deletePendingRegistration(identifier);
-                await sendTelegramMessageTo(fromChatId, "❌ Bu foydalanuvchi nomi yoki raqam allaqachon band. Saytda qaytadan ro'yxatdan o'ting.");
-                return;
-            }
-
-            const userId = await createUserSafely(pending.username, null, identifier, pending.password_hash);
-            await deletePendingRegistration(identifier);
-            // Since we already know their chat here, link Telegram notifications
-            // automatically too — no separate linking step needed for phone signups.
-            await db.execute({ sql: 'UPDATE users SET telegram_chat_id = ? WHERE id = ?', args: [fromChatId, userId] });
-
-            await sendTelegramMessageTo(fromChatId, `✅ Tasdiqlandi! @${escapeHtmlForTelegram(pending.username)} hisobingiz yaratildi. Endi saytga kirishingiz mumkin.`);
+            await db.execute({ sql: 'UPDATE verification_codes SET claimed_chat_id = ? WHERE id = ?', args: [fromChatId, codeRow.id] });
+            await sendTelegramMessageTo(fromChatId,
+                "✅ Kod qabul qilindi.\n\n📱 Oxirgi qadam: pastdagi tugma orqali telefon raqamingizni ulashing. Bu raqam saytda kiritgan raqamingiz bilan bir xil bo'lishi kerak.",
+                { keyboard: [[{ text: '📱 Raqamni ulashish', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true });
             return;
         }
 
@@ -7065,7 +7502,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
 
 // Website support: submit a message (+ optional screenshot), routed through
 // the same admin reply mechanism as direct Telegram messages.
-app.post('/api/support', upload.single('screenshot'), async (req, res) => {
+app.post('/api/support', limit('support', 8, 10 * 60 * 1000), upload.single('screenshot'), async (req, res) => {
     try {
         const { message, claimedUsername } = req.body;
         const sessionUser = req.session.userId ? await getUserById(req.session.userId) : null;
@@ -7131,7 +7568,7 @@ app.get('/api/support/replies', async (req, res) => {
 });
 
 // Report a user, with an optional screenshot attached
-app.post('/api/report', upload.single('screenshot'), async (req, res) => {
+app.post('/api/report', limit('report', 8, 10 * 60 * 1000), upload.single('screenshot'), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
         const reporter = await getUserById(req.session.userId);
@@ -7162,7 +7599,7 @@ app.post('/api/report', upload.single('screenshot'), async (req, res) => {
 });
 
 // General contact / business / ad inquiries — no login required
-app.post('/api/contact', async (req, res) => {
+app.post('/api/contact', limit('contact', 5, 10 * 60 * 1000), async (req, res) => {
     try {
         const { name, contact, message } = req.body;
         if (!message || !message.trim()) {
@@ -7201,15 +7638,22 @@ app.get('/api/articles', async (req, res) => {
     }
 });
 
-app.post('/api/articles', async (req, res) => {
+app.post('/api/articles', limit('article-create', 10, 60 * 60 * 1000, (req) => String(req.session.userId || clientIp(req))), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
         const { title, content } = req.body;
-        if (!title || !title.trim()) {
+        if (typeof title !== 'string' || !title.trim()) {
             return res.status(400).json({ error: 'Sarlavha kerak' });
         }
-        if (!content || !content.trim()) {
+        if (typeof content !== 'string' || !content.trim()) {
             return res.status(400).json({ error: 'Maqola matni kerak' });
+        }
+        // Articles are plain text. Sizes are capped so nobody can fill the database with one request.
+        if (title.trim().length > 150) {
+            return res.status(400).json({ error: "Sarlavha 150 belgidan oshmasligi kerak" });
+        }
+        if (content.trim().length > 20000) {
+            return res.status(400).json({ error: "Maqola 20 000 belgidan oshmasligi kerak" });
         }
         const id = await createArticle(req.session.userId, title.trim(), content.trim());
         const author = await getUserById(req.session.userId);
@@ -7489,8 +7933,6 @@ app.post('/api/events', async (req, res) => {
             registrationQuestions: cleanQuestions
         });
 
-        const approveUrl = `${SITE_URL}/admin/events/${eventId}/approve?token=${ADMIN_SECRET}`;
-        const rejectUrl = `${SITE_URL}/admin/events/${eventId}/reject?token=${ADMIN_SECRET}`;
         const dateStr = formatUzDateServer(parsedDate);
 
         const text =
@@ -7501,10 +7943,15 @@ app.post('/api/events', async (req, res) => {
             `<b>Sana:</b> ${dateStr}\n` +
             `<b>Joylashuv:</b> ${escapeHtmlForTelegram(location || '—')}\n` +
             (description ? `<b>Tavsif:</b> ${escapeHtmlForTelegram(description)}\n\n` : '\n') +
-            `✅ Tasdiqlash: ${approveUrl}\n` +
-            `❌ Rad etish: ${rejectUrl}`;
+            `Qaror qabul qilish uchun pastdagi tugmalardan birini bosing 👇`;
 
-        await sendTelegramMessage(text);
+        // Buttons instead of links: nothing secret travels in a URL any more.
+        await sendTelegramMessage(text, {
+            inline_keyboard: [[
+                { text: '✅ Tasdiqlash', callback_data: `evt:approve:${eventId}` },
+                { text: '❌ Rad etish', callback_data: `evt:reject:${eventId}` }
+            ]]
+        });
         res.json({ success: true });
     } catch (err) {
         console.error('api/events create error:', err);
@@ -8173,56 +8620,113 @@ app.get('/api/verify-certificate/:code', async (req, res) => {
     }
 });
 
-// Simple one-tap admin approval — no login needed, gated by a secret token
-// known only to you (sent in the Telegram notification link).
-app.get('/admin/events/:id/approve', async (req, res) => {
-    if (req.query.token !== ADMIN_SECRET) return res.status(403).send('Forbidden');
-    await setEventStatus(req.params.id, 'approved');
-    const event = await getEventById(req.params.id);
-    const isPast = event && event.event_date < Date.now();
-    const dateStr = event ? formatUzDateServer(event.event_date) : '';
+// ---------- Admin actions ----------
+// Event approvals now arrive as buttons inside the Telegram message (see the 'evt:' callback), so no
+// secret needs to travel in a URL. The older links keep working, but opening one only shows a
+// confirmation page; nothing changes until its button is pressed (a POST). That way link previews,
+// browser prefetching or a stray click cannot approve an event or delete an account.
+function adminTokenOk(req) {
+    const t = req.method === 'POST' ? (req.body && req.body.token) : req.query.token;
+    return safeEqual(t, ADMIN_SECRET);
+}
 
-    if (event && !isPast) {
-        broadcastPush({
-            title: '📅 Yangi tadbir',
-            body: `${event.title} — ${dateStr}`,
-            link: `/events/${event.id}`
-        }, event.creator_id);
-        broadcastTelegram(
-            `📅 <b>Yangi tadbir e'lon qilindi!</b>\n\n<b>${escapeHtmlForTelegram(event.title)}</b>\n${dateStr}\n\n${SITE_URL}/events/${event.id}`,
-            event.creator_id
-        );
+function adminConfirmPage(res, { title, detail, action, token, fields, button }) {
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+    const hidden = Object.entries(fields || {})
+        .map(([k, v]) => `<input type="hidden" name="${htmlEsc(k)}" value="${htmlEsc(v)}">`).join('');
+    res.send(`<!DOCTYPE html><html lang="uz"><head><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${htmlEsc(title)}</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:480px;margin:12vh auto;padding:0 1.2rem;">
+<h2>${htmlEsc(title)}</h2><p>${detail}</p>
+<form method="post" action="${htmlEsc(action)}"><input type="hidden" name="token" value="${htmlEsc(token)}">${hidden}
+<button type="submit" style="padding:.8rem 1.4rem;font-size:1rem;cursor:pointer;">${htmlEsc(button)}</button></form>
+</body></html>`);
+}
+
+// Approves or rejects an event and, on approval, announces it. Safe to call twice: an already
+// approved event is not announced again.
+async function applyEventDecision(eventId, decision) {
+    const before = await getEventById(eventId);
+    if (decision === 'approve') {
+        await setEventStatus(eventId, 'approved');
+        const event = await getEventById(eventId);
+        const isPast = !!(event && event.event_date < Date.now());
+        const dateStr = event ? formatUzDateServer(event.event_date) : '';
+        const alreadyApproved = !!(before && before.status === 'approved');
+        if (event && !isPast && !alreadyApproved) {
+            broadcastPush({
+                title: '📅 Yangi tadbir',
+                body: `${event.title} — ${dateStr}`,
+                link: `/events/${event.id}`
+            }, event.creator_id);
+            broadcastTelegram(
+                `📅 <b>Yangi tadbir e'lon qilindi!</b>\n\n<b>${escapeHtmlForTelegram(event.title)}</b>\n${dateStr}\n\n${SITE_URL}/events/${event.id}`,
+                event.creator_id
+            );
+        }
+        return { event, isPast, dateStr };
     }
+    await setEventStatus(eventId, 'rejected');
+    return { event: await getEventById(eventId) };
+}
 
-    res.send(
-        `✅ Tadbir tasdiqlandi: <b>${event ? escapeHtmlForTelegram(event.title) : ''}</b>\n` +
-        `Sana: ${dateStr}\n\n` +
-        (isPast
-            ? `⚠️ Bu sana allaqachon o'tgan — tadbir "Tashkil qilingan tadbirlar" (o'tgan tadbirlar) bo'limida ko'rinadi, "Kelayotgan tadbirlar"da emas.`
-            : `Tadbir "Kelayotgan tadbirlar" bo'limida darhol ko'rinadi.`) +
-        `\n\nBu oynani yopishingiz mumkin.`
-    );
-});
+for (const decision of ['approve', 'reject']) {
+    app.get(`/admin/events/:id/${decision}`, async (req, res) => {
+        if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+        const event = await getEventById(req.params.id);
+        if (!event) return res.status(404).send('Tadbir topilmadi');
+        adminConfirmPage(res, {
+            title: decision === 'approve' ? 'Tadbirni tasdiqlash' : 'Tadbirni rad etish',
+            detail: `<b>${htmlEsc(event.title)}</b><br>${htmlEsc(formatUzDateServer(event.event_date))}`,
+            action: `/admin/events/${encodeURIComponent(event.id)}/${decision}`,
+            token: req.query.token,
+            button: decision === 'approve' ? '✅ Tasdiqlash' : '❌ Rad etish'
+        });
+    });
 
-app.get('/admin/events/:id/reject', async (req, res) => {
-    if (req.query.token !== ADMIN_SECRET) return res.status(403).send('Forbidden');
-    await setEventStatus(req.params.id, 'rejected');
-    res.send('❌ Tadbir rad etildi. Bu oynani yopishingiz mumkin.');
-});
+    app.post(`/admin/events/:id/${decision}`, async (req, res) => {
+        if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+        const existing = await getEventById(req.params.id);
+        if (!existing) return res.status(404).send('Tadbir topilmadi');
+        res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+        const r = await applyEventDecision(req.params.id, decision);
+        if (decision === 'reject') return res.send('❌ Tadbir rad etildi. Bu oynani yopishingiz mumkin.');
+        res.send(
+            `✅ Tadbir tasdiqlandi: <b>${htmlEsc(r.event ? r.event.title : '')}</b>\n` +
+            `Sana: ${htmlEsc(r.dateStr)}\n\n` +
+            (r.isPast
+                ? `⚠️ Bu sana allaqachon o'tgan — tadbir "Tashkil qilingan tadbirlar" (o'tgan tadbirlar) bo'limida ko'rinadi, "Kelayotgan tadbirlar"da emas.`
+                : `Tadbir "Kelayotgan tadbirlar" bo'limida darhol ko'rinadi.`) +
+            `\n\nBu oynani yopishingiz mumkin.`
+        );
+    });
+}
 
 // Full account deletion — cleans up every table that references the user,
-// not just the users row itself (unlike cleanup-unverified above, which is
+// not just the users row itself (unlike cleanup-unverified below, which is
 // only for stuck unverified test accounts). Content the user created that
 // other people depend on (events, articles, communities they own) is left
 // alone rather than cascaded away, since deleting those would surprise
 // other users; only their own personal data and memberships are removed.
 app.get('/admin/delete-account', async (req, res) => {
-    if (req.query.token !== ADMIN_SECRET) return res.status(403).send('Forbidden');
-    const username = (req.query.username || '').trim();
+    if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+    const username = String(req.query.username || '').trim();
     if (!username) return res.send('Usage: ?token=...&username=...');
+    adminConfirmPage(res, {
+        title: 'Hisobni o‘chirish',
+        detail: `<b>@${htmlEsc(username)}</b> hisobi va unga tegishli barcha shaxsiy ma'lumotlar o'chiriladi. Bu amalni qaytarib bo'lmaydi.`,
+        action: '/admin/delete-account', token: req.query.token, fields: { username }, button: '🗑 O‘chirish'
+    });
+});
+
+app.post('/admin/delete-account', async (req, res) => {
+    if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+    const username = String((req.body && req.body.username) || '').trim();
+    if (!username) return res.send('Usage: username is required');
 
     const user = await getUser(username);
-    if (!user) return res.send(`Foydalanuvchi "${username}" topilmadi.`);
+    if (!user) return res.send(`Foydalanuvchi "${htmlEsc(username)}" topilmadi.`);
 
     const id = user.id;
     const tables = [
@@ -8240,34 +8744,44 @@ app.get('/admin/delete-account', async (req, res) => {
         { sql: 'DELETE FROM push_subscriptions WHERE user_id = ?' },
         { sql: 'DELETE FROM user_badges WHERE user_id = ?' },
         { sql: 'DELETE FROM notifications WHERE user_id = ?' },
-        { sql: 'DELETE FROM achievements WHERE user_id = ?' },
-        { sql: 'DELETE FROM sessions WHERE user_id = ?' }
+        { sql: 'DELETE FROM achievements WHERE user_id = ?' }
     ];
     for (const t of tables) {
         try { await db.execute({ sql: t.sql, args: t.args || [id] }); } catch (e) { console.error(t.sql, e.message); }
     }
+    await destroyUserSessions(id);
     await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [id] });
 
-    res.send(`✅ @${username} hisobi va unga tegishli barcha shaxsiy ma'lumotlar (xabarlar, a'zoliklar, kuzatishlar va h.k.) o'chirildi. Uning yaratgan tadbirlari/maqolalari/jamoalari tegilmadi.`);
+    res.set('Cache-Control', 'no-store');
+    res.send(`✅ @${htmlEsc(username)} hisobi va unga tegishli barcha shaxsiy ma'lumotlar (xabarlar, a'zoliklar, kuzatishlar va h.k.) o'chirildi. Uning yaratgan tadbirlari/maqolalari/jamoalari tegilmadi.`);
 });
 
-// One-off cleanup tool for accounts stuck unverified from BEFORE this fix
-// shipped (the old flow created a real `users` row immediately on submit).
-// New registrations no longer create a users row until verification succeeds,
-// so this tool mainly matters for pre-existing stuck test accounts.
+// One-off cleanup tool for accounts stuck unverified from BEFORE the deferred-verification
+// signup fix shipped. New registrations no longer create a users row until verification succeeds.
 app.get('/admin/cleanup-unverified', async (req, res) => {
-    if (req.query.token !== ADMIN_SECRET) return res.status(403).send('Forbidden');
-    const username = (req.query.username || '').trim();
+    if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+    const username = String(req.query.username || '').trim();
     if (!username) return res.send('Usage: ?token=...&username=...');
+    adminConfirmPage(res, {
+        title: 'Tasdiqlanmagan hisobni o‘chirish',
+        detail: `<b>@${htmlEsc(username)}</b> (faqat tasdiqlanmagan hisoblar uchun).`,
+        action: '/admin/cleanup-unverified', token: req.query.token, fields: { username }, button: '🗑 O‘chirish'
+    });
+});
+
+app.post('/admin/cleanup-unverified', async (req, res) => {
+    if (!adminTokenOk(req)) return res.status(403).send('Forbidden');
+    const username = String((req.body && req.body.username) || '').trim();
+    if (!username) return res.send('Usage: username is required');
 
     const user = await getUser(username);
-    if (!user) return res.send(`Foydalanuvchi "${username}" topilmadi.`);
+    if (!user) return res.send(`Foydalanuvchi "${htmlEsc(username)}" topilmadi.`);
     if (user.is_verified) {
-        return res.send(`@${username} hisobi allaqachon tasdiqlangan — bu vosita orqali o'chirib bo'lmaydi.`);
+        return res.send(`@${htmlEsc(username)} hisobi allaqachon tasdiqlangan — bu vosita orqali o'chirib bo'lmaydi.`);
     }
 
     await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [user.id] });
-    res.send(`@${username} (tasdiqlanmagan hisob) o'chirildi. Endi bu nom va email qaytadan ro'yxatdan o'tish uchun bo'sh.`);
+    res.send(`@${htmlEsc(username)} (tasdiqlanmagan hisob) o'chirildi. Endi bu nom va email qaytadan ro'yxatdan o'tish uchun bo'sh.`);
 });
 
 // ---------- Communities ----------
@@ -8912,6 +9426,7 @@ initDb()
     .then(() => {
         httpServer.listen(PORT, () => {
             console.log(`Server running on http://localhost:${PORT}`);
+            startMaintenanceJobs();
             registerTelegramWebhook();
         });
     })
