@@ -162,9 +162,9 @@ body { font-family: 'Inter', sans-serif; }
             return parts.length > 1 ? (parts[0][0] + parts[1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
         }
         function escapeHtml(str) {
-            const div = document.createElement('div');
-            div.textContent = str == null ? '' : String(str);
-            return div.innerHTML;
+            return String(str == null ? '' : str).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
         }
         function socialIcon(url) {
             if (/t\.me|telegram/i.test(url)) return 'fa-telegram';
@@ -250,9 +250,9 @@ body { font-family: 'Inter', sans-serif; }
                 }
                 el.innerHTML = responses.map(r => `
                     <div class="responder-row">
-                        <span class="mini-avatar">${r.user.photoUrl ? `<img src="${r.user.photoUrl}" alt="">` : initials(r.user.name || r.user.username)}</span>
+                        <span class="mini-avatar">${r.user.photoUrl ? `<img src="${escapeHtml(r.user.photoUrl)}" alt="">` : escapeHtml(initials(r.user.name || r.user.username))}</span>
                         <div class="responder-body">
-                            <div class="responder-name"><a href="/u/${r.user.username}">@${r.user.username}</a></div>
+                            <div class="responder-name"><a href="/u/${encodeURIComponent(r.user.username)}">@${escapeHtml(r.user.username)}</a></div>
                             ${r.message ? `<div class="responder-message">${escapeHtml(r.message)}</div>` : ''}
                         </div>
                         <a class="responder-msg-btn" href="/messages?with=${encodeURIComponent(r.user.username)}"><i class="fas fa-comment-dots"></i> Yozish</a>
@@ -340,13 +340,13 @@ body { font-family: 'Inter', sans-serif; }
                     <a href="/volunteer" class="back-link"><i class="fas fa-arrow-left"></i> Volontyorlik</a>
                     <div class="vol-hero-card">
                         <div class="vol-badges">
-                            <span class="vol-badge"><i class="fas ${opp.mode === 'online' ? 'fa-video' : 'fa-location-dot'}"></i> ${opp.mode === 'online' ? 'Onlayn' : (opp.city || 'Oflayn')}</span>
+                            <span class="vol-badge"><i class="fas ${opp.mode === 'online' ? 'fa-video' : 'fa-location-dot'}"></i> ${opp.mode === 'online' ? 'Onlayn' : escapeHtml(opp.city || 'Oflayn')}</span>
                         </div>
-                        <h1>${opp.title}</h1>
+                        <h1>${escapeHtml(opp.title)}</h1>
                         <div class="organizer-chip">
-                            <span class="mini-avatar">${opp.creator.photoUrl ? `<img src="${opp.creator.photoUrl}" alt="">` : initials(opp.creator.name || opp.creator.username)}</span>
-                            @${opp.creator.username}
-                            ${opp.socialLink ? `<a class="social-icon-btn" href="${opp.socialLink}" target="_blank" rel="noopener noreferrer"><i class="${socialIconClass(opp.socialLink)} ${socialIcon(opp.socialLink)}"></i></a>` : ''}
+                            <span class="mini-avatar">${opp.creator.photoUrl ? `<img src="${escapeHtml(opp.creator.photoUrl)}" alt="">` : escapeHtml(initials(opp.creator.name || opp.creator.username))}</span>
+                            @${escapeHtml(opp.creator.username)}
+                            ${opp.socialLink ? `<a class="social-icon-btn" href="${escapeHtml(opp.socialLink)}" target="_blank" rel="noopener noreferrer"><i class="${socialIconClass(opp.socialLink)} ${socialIcon(opp.socialLink)}"></i></a>` : ''}
                         </div>
                     </div>
 
