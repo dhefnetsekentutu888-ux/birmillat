@@ -191,6 +191,12 @@ body { font-family: 'Inter', sans-serif; }
     </div>
 
     <script>
+        // Text written by other members is untrusted: escape it before putting it into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         let activeCategory = '';
 
         async function loadMe() {
@@ -223,11 +229,11 @@ body { font-family: 'Inter', sans-serif; }
                     card.className = 'comm-card card';
                     card.href = `/communities/${c.id}`;
                     card.innerHTML = `
-                        <div class="comm-icon">${c.image_url ? `<img src="${c.image_url}" alt="" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">` : `<i class="fas fa-people-group"></i>`}</div>
-                        <h3>${c.name}</h3>
-                        <div class="comm-desc">${c.description || (window.BirMillatI18n ? window.BirMillatI18n.t('communities.no_desc', {}, "Tavsif qo'shilmagan") : "Tavsif qo'shilmagan")}</div>
+                        <div class="comm-icon">${c.image_url ? `<img src="${esc(c.image_url)}" alt="" style="width:100%; height:100%; object-fit:cover; border-radius:50%;">` : `<i class="fas fa-people-group"></i>`}</div>
+                        <h3>${esc(c.name)}</h3>
+                        <div class="comm-desc">${c.description ? esc(c.description) : (window.BirMillatI18n ? window.BirMillatI18n.t('communities.no_desc', {}, "Tavsif qo'shilmagan") : "Tavsif qo'shilmagan")}</div>
                         <div class="comm-meta">
-                            <i class="fas fa-tag"></i> ${c.category}
+                            <i class="fas fa-tag"></i> ${esc(c.category)}
                             <span>·</span>
                             <i class="fas fa-users"></i> ${c.member_count}
                         </div>
