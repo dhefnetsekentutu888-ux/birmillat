@@ -183,6 +183,12 @@ body { font-family: 'Inter', sans-serif; }
             return parts[parts.length - 1];
         }
 
+        // Everything that comes from other members is untrusted text: it must be escaped before it is put into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         function initials(name) {
             if (!name) return '?';
             const parts = name.trim().split(/\s+/);
@@ -212,7 +218,7 @@ body { font-family: 'Inter', sans-serif; }
                 return null;
             }
             const me = await res.json();
-            document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + me.username;
+            document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + esc(me.username);
             return me;
         }
 
@@ -266,17 +272,17 @@ body { font-family: 'Inter', sans-serif; }
                             <span class="dot"></span>
                             <span><i class="fas fa-clock"></i> ${readMin} daqiqa o'qish</span>
                         </div>
-                        <h1>${article.title}</h1>
+                        <h1>${esc(article.title)}</h1>
                         <div class="author-card">
-                            <a href="/u/${article.author.username}" class="author-link">
-                                <span class="avatar"><span class="avatar-inner">${article.author.photoUrl ? `<img src="${article.author.photoUrl}" alt="">` : initials(article.author.name || article.author.username)}</span></span>
+                            <a href="/u/${encodeURIComponent(article.author.username)}" class="author-link">
+                                <span class="avatar"><span class="avatar-inner">${article.author.photoUrl ? `<img src="${esc(article.author.photoUrl)}" alt="">` : esc(initials(article.author.name || article.author.username))}</span></span>
                                 <span>
-                                    <div class="author-name">@${article.author.username}</div>
+                                    <div class="author-name">@${esc(article.author.username)}</div>
                                     <div class="author-date">${formatDate(article.createdAt)}</div>
                                 </span>
                             </a>
                         </div>
-                        <div class="article-body">${article.content}</div>
+                        <div class="article-body">${esc(article.content)}</div>
                         <div class="action-bar">
                             <button class="icon-action-btn like ${article.isLiked ? 'liked' : ''}" id="likeBtn" aria-label="Yoqtirish">
                                 <i class="fas fa-heart"></i>
