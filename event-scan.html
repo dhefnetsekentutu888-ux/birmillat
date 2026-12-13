@@ -103,6 +103,12 @@ body { font-family: 'Inter', sans-serif; }
     </div>
 
     <script>
+        // Text written by other members is untrusted: escape it before putting it into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         const tr = (k, fb) => window.BirMillatI18n ? window.BirMillatI18n.t(k, {}, fb) : fb;
         const rf = () => { if (window.BirMillatI18n) window.BirMillatI18n.refresh(); };
         function getEventId() {
@@ -126,7 +132,7 @@ body { font-family: 'Inter', sans-serif; }
             const res = await fetch('/api/me');
             if (!res.ok) { window.location.href = '/login'; return null; }
             const me = await res.json();
-            document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + me.username;
+            document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + esc(me.username);
             return me;
         }
 
@@ -135,8 +141,8 @@ body { font-family: 'Inter', sans-serif; }
             el.className = `scan-result card show ${kind}`;
             el.innerHTML = `
                 <i class="fas ${iconClass} scan-result-icon"></i>
-                <div class="scan-result-name">${name}</div>
-                <div class="scan-result-sub">${sub}</div>
+                <div class="scan-result-name">${esc(name)}</div>
+                <div class="scan-result-sub">${esc(sub)}</div>
                 <button class="scan-again-btn" id="scanAgainBtn">${tr('scan.again', 'Yana skanerlash')}</button>
             `;
             document.getElementById('scanAgainBtn').addEventListener('click', () => {
@@ -206,13 +212,13 @@ body { font-family: 'Inter', sans-serif; }
                 }
 
                 if (event.event_date + 24 * 60 * 60 * 1000 < Date.now()) {
-                    root.innerHTML = `<a href="/events/${event.id}" class="back-link"><i class="fas fa-arrow-left"></i> ${event.title}</a>
+                    root.innerHTML = `<a href="/events/${event.id}" class="back-link"><i class="fas fa-arrow-left"></i> ${esc(event.title)}</a>
                         <div class="denied-note"><i class="fas fa-clock" style="font-size:2rem; display:block; margin-bottom:0.8rem; color:var(--color-border);"></i>Tadbir boshlanganidan 24 soatdan ko'proq vaqt o'tgan, shuning uchun skanerlash yopilgan.</div>`;
                     return;
                 }
 
                 root.innerHTML = `
-                    <a href="/events/${event.id}" class="back-link"><i class="fas fa-arrow-left"></i> ${event.title}</a>
+                    <a href="/events/${event.id}" class="back-link"><i class="fas fa-arrow-left"></i> ${esc(event.title)}</a>
                     <div class="scan-head">
                         <h1><i class="fas fa-qrcode" style="color:var(--color-accent);"></i> <span data-i18n="scan.title">Chiptalarni skanerlash</span></h1>
                         <p data-i18n="scan.sub">Kamerani ishtirokchining QR koddiga qarating</p>
