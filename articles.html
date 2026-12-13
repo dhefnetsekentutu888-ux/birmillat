@@ -128,6 +128,12 @@ body { font-family: 'Inter', sans-serif; }
     <footer><span data-i18n="footer.tagline">BirMillat – qiziqishlar asosida do'stlar toping.</span> · <a href="/about" style="color:inherit;" data-i18n="nav.about">BirMillat nima?</a> · <a href="/support" style="color:inherit;" data-i18n="foot.support">Yordam</a><br><span style="opacity:0.8;" data-i18n-html="foot.founder">Founder — Bekhruz Ravshanov</span></footer>
 
     <script>
+        // Everything that comes from other members is untrusted text: it must be escaped before it is put into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         function initials(name) {
             if (!name) return '?';
             const parts = name.trim().split(/\s+/);
@@ -151,7 +157,7 @@ body { font-family: 'Inter', sans-serif; }
                     return;
                 }
                 const me = await res.json();
-                document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + me.username;
+                document.getElementById('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + esc(me.username);
             } catch (e) { console.error(e); }
         }
 
@@ -174,12 +180,12 @@ body { font-family: 'Inter', sans-serif; }
                     card.className = 'ar-card card';
                     card.href = `/articles/${a.id}`;
                     card.innerHTML = `
-                        <h3>${a.title}</h3>
-                        <div class="ar-excerpt">${a.excerpt}</div>
+                        <h3>${esc(a.title)}</h3>
+                        <div class="ar-excerpt">${esc(a.excerpt)}</div>
                         <div class="ar-meta">
                             <span class="ar-author">
-                                <span class="ar-avatar">${a.author.photoUrl ? `<img src="${a.author.photoUrl}" alt="">` : initials(a.author.name || a.author.username)}</span>
-                                @${a.author.username}
+                                <span class="ar-avatar">${a.author.photoUrl ? `<img src="${esc(a.author.photoUrl)}" alt="">` : esc(initials(a.author.name || a.author.username))}</span>
+                                @${esc(a.author.username)}
                             </span>
                             <span>·</span>
                             <span>${formatDate(a.createdAt)}</span>
