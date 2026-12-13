@@ -218,6 +218,12 @@ body { font-family: 'Inter', sans-serif; }
             el.innerHTML = html;
         }
 
+        // Text written by other members is untrusted: escape it before putting it into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
         function initials(name) {
             if (!name) return '?';
             const parts = name.trim().split(/\s+/);
@@ -264,14 +270,14 @@ body { font-family: 'Inter', sans-serif; }
                     <a class="vol-card card" href="/volunteer/${o.id}">
                         <div class="vol-badges">
                             <span class="vol-badge mode-${o.mode}"><i class="fas ${o.mode === 'online' ? 'fa-video' : 'fa-location-dot'}"></i> <span data-i18n="${o.mode === 'online' ? 'vol.online' : 'vol.offline'}">${o.mode === 'online' ? 'Onlayn' : 'Oflayn'}</span></span>
-                            ${o.city ? `<span class="vol-badge city">${o.city}</span>` : ''}
+                            ${o.city ? `<span class="vol-badge city">${esc(o.city)}</span>` : ''}
                         </div>
-                        <h3>${o.title}</h3>
-                        <div class="vol-desc">${o.description}</div>
+                        <h3>${esc(o.title)}</h3>
+                        <div class="vol-desc">${esc(o.description)}</div>
                         <div class="vol-card-foot">
                             <div class="vol-organizer">
-                                <span class="mini-avatar">${o.creator.photoUrl ? `<img src="${o.creator.photoUrl}" alt="">` : initials(o.creator.name || o.creator.username)}</span>
-                                @${o.creator.username}
+                                <span class="mini-avatar">${o.creator.photoUrl ? `<img src="${esc(o.creator.photoUrl)}" alt="">` : esc(initials(o.creator.name || o.creator.username))}</span>
+                                @${esc(o.creator.username)}
                             </div>
                             <span class="hand-count"><i class="fas fa-hand"></i> ${o.responseCount}</span>
                         </div>
