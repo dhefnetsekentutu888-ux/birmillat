@@ -104,9 +104,15 @@ function limit(bucket, max, windowMs, keyFn) {
 // Changing the keys means every user has to re-enable notifications once.
 const VAPID_PUBLIC_KEY = (process.env.VAPID_PUBLIC_KEY || '').trim();
 const VAPID_PRIVATE_KEY = (process.env.VAPID_PRIVATE_KEY || '').trim();
-const PUSH_ENABLED = !!(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
+let PUSH_ENABLED = !!(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 if (PUSH_ENABLED) {
-    webpush.setVapidDetails('mailto:support@birmillat.uz', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+    // A wrongly pasted key must switch push off, never stop the whole site from starting.
+    try {
+        webpush.setVapidDetails('mailto:support@birmillat.uz', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+    } catch (err) {
+        PUSH_ENABLED = false;
+        console.error('WARNING: VAPID keys are invalid (' + err.message + ') - web push notifications are disabled. Generate a fresh pair with: npx web-push generate-vapid-keys');
+    }
 } else {
     console.warn('WARNING: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY are not set - web push notifications are disabled.');
 }
