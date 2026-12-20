@@ -8,6 +8,7 @@ const http = require('http');
 const { Server: SocketIOServer } = require('socket.io');
 const { createClient } = require('@libsql/client');
 const multer = require('multer');
+const certRender = require('./lib/certificate-render');   // certificate fonts/colours (falls back to Jimp if missing)
 const webpush = require('web-push');
 const Jimp = require('jimp');
 
@@ -117,6 +118,14 @@ const upload = multer({
     limits: { fileSize: 10 * 1024 * 1024 } // Telegram's own sendPhoto limit is 10MB
 });
 
+// Certificate designs are bigger than screenshots (an A4 design at 300 dpi is several MB).
+const certUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 12 * 1024 * 1024, files: 1 }
+});
+if (certRender.isAvailable()) certRender.registerFonts();
+else console.warn('WARNING: @napi-rs/canvas is not installed - certificates use the basic font only. Run: npm install');
+
 // ---------- Database setup (Turso / libSQL) ----------
 // These two values come from Render's Environment tab — never hardcode them here.
 const db = createClient({
@@ -224,6 +233,14 @@ async function initDb() {
     // Template text style: size as % of the image height (NULL = the old fixed-size style) and colour.
     try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN name_size_pct REAL`); } catch (e) {}
     try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN name_color TEXT`); } catch (e) {}
+    // Designs uploaded by event organizers: which font, which event, who made it, and whether the organizer
+    // has sent it to the admin ('draft' = still editing, 'submitted' = ready for the admin to send).
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN font TEXT`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN event_id INTEGER`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN created_by INTEGER`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN status TEXT`); } catch (e) {}
+    try { await db.execute(`ALTER TABLE certificate_templates ADD COLUMN updated_at INTEGER`); } catch (e) {}
+    try { await db.execute(`CREATE INDEX IF NOT EXISTS idx_cert_templates_event ON certificate_templates (event_id)`); } catch (e) {}
     await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_certificates_code ON certificates (code)`);
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_certificates_user ON certificates (user_id)`);
     try {
@@ -2640,7 +2657,7 @@ app.use((req, res, next) => {
     try { p = decodeURIComponent(req.path).toLowerCase(); } catch (e) { return res.status(400).send('Bad request'); }
     const blocked =
         /(^|\/)\.(?!well-known(\/|$))/.test(p) ||                      // .env, .git, .github, any dotfile (but /.well-known/ is public by design)
-        /^\/(server\.js|package(-lock)?\.json|node_modules(\/|$))/.test(p) ||
+        /^\/(server\.js|package(-lock)?\.json|node_modules(\/|$)|lib(\/|$))/.test(p) ||
         /\.(sqlite3?|db|env|log|md)$/.test(p);
     if (blocked) return res.status(404).sendFile(path.join(__dirname, '404.html'));
     // The raw template files must not become duplicate, JavaScript-only copies of the SEO pages.
@@ -4742,6 +4759,13 @@ app.get('/events/:id/scan', (req, res) => {
     res.sendFile(path.join(__dirname, 'event-scan.html'));
 });
 
+// The organizer's certificate editor (upload a design, place the name, pick a font and colour).
+// The page itself is generic; every API call it makes checks that the person manages this event.
+app.get('/events/:id/certificate', (req, res) => {
+    if (!req.session.userId) return res.redirect('/login?next=' + encodeURIComponent(req.originalUrl));
+    res.sendFile(path.join(__dirname, 'certificate-editor.html'));
+});
+
 app.get('/events/:id', (req, res) => {
     res.sendFile(path.join(__dirname, 'event-detail.html'));
 });
@@ -5677,11 +5701,73 @@ async function drawCertificateNameSized(image, text, nameXPct, nameYPct, sizePct
     image.composite(layer, Math.round(W * nameXPct / 100 - w / 2), Math.round(H * nameYPct / 100 - h / 2));
 }
 
-// templateSource: an image URL or a Buffer. opts: { sizePct, color: 'black' | 'white' }
+// ---------- Certificate image rendering ----------
+// Two renderers. The canvas one (lib/certificate-render.js) supports any font and colour and is used for every
+// design that has a font or a custom colour. The original Jimp one is kept for older designs and as a safety
+// net: if the canvas module is missing or fails, the certificate is still produced and delivered.
+const certTemplateCache = new Map();   // design URL -> Buffer (the last few, so previews are quick)
+
+async function getCertificateTemplateBuffer(source) {
+    if (Buffer.isBuffer(source)) return source;
+    const url = String(source);
+    if (certTemplateCache.has(url)) {
+        const hit = certTemplateCache.get(url);
+        certTemplateCache.delete(url); certTemplateCache.set(url, hit);   // mark as most recently used
+        return hit;
+    }
+    const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    if (!res.ok) throw new Error('template fetch failed: ' + res.status);
+    const declared = Number(res.headers.get('content-length') || 0);
+    if (declared > 30 * 1024 * 1024) throw new Error('template too large');
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 30 * 1024 * 1024) throw new Error('template too large');
+    certTemplateCache.set(url, buf);
+    while (certTemplateCache.size > 3) certTemplateCache.delete(certTemplateCache.keys().next().value);
+    return buf;
+}
+
+// Only one heavy image job at a time: a big design takes ~150 MB of memory while it is drawn.
+let certJobChain = Promise.resolve();
+function runCertificateJob(fn) {
+    const run = certJobChain.then(() => fn());
+    certJobChain = run.catch(() => {});
+    return run;
+}
+
+// templateSource: an image URL or a Buffer.
+// opts: { sizePct, color ('#rrggbb' or the old 'black'/'white'), font (key from lib/certificate-render.js),
+//         maxSide (shrink the result, used for previews), jpeg (return a JPEG, used for previews) }
+// Returns { buffer, mime }.
+async function generateCertificateFile(templateSource, recipientName, nameXPct, nameYPct, code, opts) {
+    const o = opts || {};
+    const oldStyle = o.color == null || o.color === 'black' || o.color === 'white';
+    if (certRender.isAvailable() && (o.font || !oldStyle)) {
+        try {
+            return await runCertificateJob(async () => {
+                const templateBuffer = await getCertificateTemplateBuffer(templateSource);
+                return certRender.renderCertificate({
+                    templateBuffer, name: recipientName, xPct: nameXPct, yPct: nameYPct, sizePct: o.sizePct,
+                    color: o.color, font: o.font || certRender.DEFAULT_FONT, code,
+                    maxSide: o.maxSide, jpeg: o.jpeg, jpegQuality: o.jpegQuality
+                });
+            });
+        } catch (e) {
+            console.error('Canvas certificate render failed, using the basic renderer instead:', e.message);
+        }
+    }
+    const buffer = await runCertificateJob(() => generateCertificateImageJimp(templateSource, recipientName, nameXPct, nameYPct, code, o));
+    return { buffer, mime: 'image/png' };
+}
+
+// Same as before for callers that only want the image bytes.
 async function generateCertificateImage(templateSource, recipientName, nameXPct, nameYPct, code, opts) {
+    return (await generateCertificateFile(templateSource, recipientName, nameXPct, nameYPct, code, opts)).buffer;
+}
+
+async function generateCertificateImageJimp(templateSource, recipientName, nameXPct, nameYPct, code, opts) {
     const o = opts || {};
     const image = await Jimp.read(templateSource);
-    const white = o.color === 'white';
+    const white = o.color != null && certRender.isLightColor(o.color);
     const sizePct = Number(o.sizePct) > 0 ? Number(o.sizePct) : null;
 
     let drawn = false;
@@ -5708,12 +5794,34 @@ async function generateCertificateImage(templateSource, recipientName, nameXPct,
     return image.getBufferAsync(Jimp.MIME_PNG);
 }
 
-async function createCertificateTemplate({ name, imageUrl, nameXPct, nameYPct, nameSizePct, nameColor }) {
+async function createCertificateTemplate({ name, imageUrl, nameXPct, nameYPct, nameSizePct, nameColor, font, eventId, createdBy, status }) {
+    const now = Date.now();
     const result = await db.execute({
-        sql: `INSERT INTO certificate_templates (name, image_url, name_x_pct, name_y_pct, name_size_pct, name_color, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        args: [name, imageUrl, nameXPct, nameYPct, nameSizePct || null, nameColor || 'black', Date.now()]
+        sql: `INSERT INTO certificate_templates
+              (name, image_url, name_x_pct, name_y_pct, name_size_pct, name_color, font, event_id, created_by, status, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [name, imageUrl, nameXPct, nameYPct, nameSizePct || null, nameColor || 'black', font || null,
+               eventId || null, createdBy || null, status || null, now, now]
     });
     return Number(result.lastInsertRowid);
+}
+
+// An event organizer's own design: position, size, colour, font and where it is in the approval flow.
+async function saveEventTemplateStyle(id, { nameXPct, nameYPct, nameSizePct, nameColor, font, status }) {
+    await db.execute({
+        sql: `UPDATE certificate_templates SET name_x_pct = ?, name_y_pct = ?, name_size_pct = ?, name_color = ?, font = ?, status = ?, updated_at = ? WHERE id = ?`,
+        args: [nameXPct, nameYPct, nameSizePct, nameColor, font, status, Date.now(), id]
+    });
+}
+async function replaceEventTemplateImage(id, imageUrl) {
+    await db.execute({ sql: `UPDATE certificate_templates SET image_url = ?, status = 'draft', updated_at = ? WHERE id = ?`, args: [imageUrl, Date.now(), id] });
+}
+async function setCertificateTemplateStatus(id, status) {
+    await db.execute({ sql: `UPDATE certificate_templates SET status = ?, updated_at = ? WHERE id = ?`, args: [status, Date.now(), id] });
+}
+async function getEventCertificateTemplate(eventId) {
+    const result = await db.execute({ sql: 'SELECT * FROM certificate_templates WHERE event_id = ? ORDER BY id DESC LIMIT 1', args: [eventId] });
+    return result.rows[0] || null;
 }
 
 async function updateCertificateTemplate(id, { nameXPct, nameYPct, nameSizePct, nameColor }) {
@@ -5724,7 +5832,8 @@ async function updateCertificateTemplate(id, { nameXPct, nameYPct, nameSizePct, 
 }
 
 async function getCertificateTemplates() {
-    const result = await db.execute(`SELECT * FROM certificate_templates ORDER BY created_at DESC`);
+    // The shared library only: designs made by an event's own organizer belong to that event (see getEventCertificateTemplate).
+    const result = await db.execute(`SELECT * FROM certificate_templates WHERE event_id IS NULL ORDER BY created_at DESC`);
     return result.rows;
 }
 
@@ -6253,6 +6362,62 @@ const RESEND_API_KEY = process.env.RESEND_API_KEY;
 // actually deliver to the email address on the Resend account itself.
 const EMAIL_FROM = process.env.RESEND_FROM_EMAIL || 'BirMillat <onboarding@resend.dev>';
 
+// The certificate email. The image sits IN the message at full width (never cropped), because mail apps show
+// attachments only as small square thumbnails. A button opens the full-resolution file, and the same file is
+// also attached.
+function certificateEmailHtml({ recipientName, eventTitle, verifyUrl, imageUrl }) {
+    const name = htmlEsc(recipientName), title = htmlEsc(eventTitle), img = htmlEsc(imageUrl), verify = htmlEsc(verifyUrl);
+    return `<div style="background:#FAF7F2; padding:24px 12px; font-family:Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px; margin:0 auto; background:#ffffff; border-radius:14px;">
+    <tr><td style="padding:28px 28px 6px;">
+      <div style="font-size:13px; font-weight:700; letter-spacing:.1em; color:#2D1B69;">BIRMILLAT</div>
+      <h1 style="font-size:22px; line-height:1.3; color:#1A1625; margin:12px 0 8px;">Tabriklaymiz, ${name}!</h1>
+      <p style="font-size:15px; line-height:1.55; color:#6B6478; margin:0;">&laquo;${title}&raquo; tadbirida ishtirok etganingiz uchun sertifikatingiz tayyor.</p>
+    </td></tr>
+    <tr><td style="padding:18px 14px 0;">
+      <a href="${img}" target="_blank" style="text-decoration:none;"><img src="${img}" alt="Sertifikat" width="600" style="display:block; width:100%; max-width:600px; height:auto; border:0; border-radius:8px;"></a>
+    </td></tr>
+    <tr><td style="padding:22px 28px 6px; text-align:center;">
+      <a href="${img}" target="_blank" style="display:inline-block; background:#2D1B69; color:#ffffff; text-decoration:none; font-weight:700; font-size:15px; padding:13px 26px; border-radius:10px;">To&lsquo;liq sifatda ochish / yuklab olish</a>
+    </td></tr>
+    <tr><td style="padding:14px 28px 28px; font-size:13px; line-height:1.6; color:#6B6478; text-align:center;">
+      Sertifikat asl sifatida shu xatga ham ilova qilingan.<br>
+      Haqiqiyligini tekshirish: <a href="${verify}" style="color:#2D1B69;">${verify}</a>
+    </td></tr>
+  </table>
+</div>`;
+}
+
+// A document is sent as-is. (A Telegram "photo" is always shrunk and recompressed.)
+async function sendTelegramDocumentTo(chatId, buffer, filename, caption) {
+    if (!TELEGRAM_BOT_TOKEN) {
+        console.error('TELEGRAM_BOT_TOKEN is not set — cannot send Telegram notification');
+        return { ok: false };
+    }
+    const form = new FormData();
+    form.append('chat_id', chatId);
+    if (caption) { form.append('caption', caption); form.append('parse_mode', 'HTML'); }
+    form.append('document', new Blob([buffer]), filename || 'file');
+    const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, { method: 'POST', body: form });
+    return res.json();
+}
+
+// Photo = a quick, nicely shown preview; document = the full-quality original. Throws only if BOTH fail.
+async function sendCertificateToTelegram(chatId, file, code, caption) {
+    const ext = file.mime === 'image/jpeg' ? 'jpg' : 'png';
+    const filename = `sertifikat-${code}.${ext}`;
+    let photoOk = false, docOk = false;
+    if (file.buffer.length < 9 * 1024 * 1024) {   // Telegram refuses photos over 10 MB
+        try { const r = await sendTelegramPhotoTo(chatId, file.buffer, filename, caption); photoOk = !!(r && r.ok); }
+        catch (e) { console.error('Telegram photo failed:', e.message); }
+    }
+    try {
+        const r = await sendTelegramDocumentTo(chatId, file.buffer, filename, photoOk ? '📎 To‘liq sifatli fayl (saqlab olish uchun)' : caption);
+        docOk = !!(r && r.ok);
+    } catch (e) { console.error('Telegram document failed:', e.message); }
+    if (!photoOk && !docOk) throw new Error('Telegram delivery failed');
+}
+
 async function sendEmail(to, subject, html, attachments) {
     if (!RESEND_API_KEY) {
         console.error('RESEND_API_KEY is not set — cannot send email');
@@ -6726,9 +6891,15 @@ async function handleCertCallback(chatId, messageId, data) {
             return;
         }
         const templates = await getCertificateTemplates();
+        // The organizer's own design (if they finished it and sent it for approval) comes first.
+        const eventTpl = await getEventCertificateTemplate(eventId);
+        const eventTemplateButtons = (eventTpl && eventTpl.status === 'submitted')
+            ? [[{ text: `⭐ ${eventTpl.name}`.slice(0, 60), callback_data: `cert:tpl_select:${eventId}:${eventTpl.id}` }]]
+            : [];
         await editTelegramMessage(chatId, messageId,
             `"${event.title}" — check-in qilgan ${checkedIn.length} kishi, ulardan ${checkedIn.length - pending.length} tasi sertifikat olgan.\nYangi sertifikat: ${pending.length} ta.\n\nQaysi shablonni ishlatamiz?`,
             { inline_keyboard: [
+                ...eventTemplateButtons,
                 ...templates.map(t => ([{ text: t.name, callback_data: `cert:tpl_select:${eventId}:${t.id}` }])),
                 [{ text: '❌ Bekor qilish', callback_data: 'cert:cancel' }]
             ] });
@@ -6776,49 +6947,38 @@ async function handleCertCallback(chatId, messageId, data) {
 
         await editTelegramMessage(chatId, messageId, `⏳ ${pending.length} ta sertifikat tayyorlanmoqda...`);
 
-        const emailHtml = (recipientName, verifyUrl) =>
-            `<div style="font-family:sans-serif; max-width:420px; margin:0 auto; padding:2rem; background:#FAF7F2;">
-                <h2 style="color:#2D1B69;">BirMillat</h2>
-                <p style="color:#1A1625; font-size:16px;">Tabriklaymiz, ${escapeHtmlForTelegram(recipientName)}!</p>
-                <p style="color:#6B6478; font-size:14px;">"${escapeHtmlForTelegram(event.title)}" tadbirida ishtirok etganingiz uchun sertifikatingiz ilova qilingan.</p>
-                <p style="color:#6B6478; font-size:13px;">Haqiqiyligini tekshirish: <a href="${verifyUrl}" style="color:#2D1B69;">${verifyUrl}</a></p>
-            </div>`;
-
         let viaTelegram = 0, viaEmail = 0, viaPush = 0, failed = 0;
         for (const attendee of pending) {
             try {
                 const recipientName = pickCertificateRecipientName(attendee, registrationQuestions);
                 const code = await uniqueCertificateCode();
                 const verifyUrl = `${SITE_URL}/sertifikat/${code}`;
-                const buffer = await generateCertificateImage(template.image_url, recipientName, template.name_x_pct, template.name_y_pct, code,
-                    { sizePct: template.name_size_pct, color: template.name_color });
-                const uploadResult = await uploadImage(buffer);
+                const file = await generateCertificateFile(template.image_url, recipientName, template.name_x_pct, template.name_y_pct, code,
+                    { sizePct: template.name_size_pct, color: template.name_color, font: template.font });
+                const uploadResult = await uploadImage(file.buffer);
                 if (!uploadResult.ok) throw new Error(uploadResult.error);
 
-                // Respect what the attendee chose on the event page. If they never chose (or their chosen
-                // channel is no longer usable - e.g. they picked Telegram then unlinked it), fall back to
-                // whichever channel is actually available, then push as a last resort so nobody who checked
-                // in goes without a notice.
-                const wantsEmail = attendee.certificate_delivery === 'email' && attendee.email;
-                const wantsTelegram = attendee.certificate_delivery === 'telegram' && attendee.telegram_chat_id;
-                let deliveredVia;
-
-                if (wantsEmail) {
-                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`, emailHtml(recipientName, verifyUrl),
-                        [{ filename: 'sertifikat.png', content: buffer.toString('base64') }]);
-                    deliveredVia = 'email';
-                    viaEmail++;
-                } else if (wantsTelegram || attendee.telegram_chat_id) {
-                    await sendTelegramPhotoTo(attendee.telegram_chat_id, buffer, 'certificate.png',
-                        `🎓 Tabriklaymiz, ${recipientName}!\n\n"${event.title}" tadbirida ishtirok etganingiz uchun sertifikatingiz tayyor.\n\n🔎 Haqiqiyligini tekshirish: ${verifyUrl}`);
-                    deliveredVia = 'telegram';
-                    viaTelegram++;
-                } else if (attendee.email) {
-                    await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`, emailHtml(recipientName, verifyUrl),
-                        [{ filename: 'sertifikat.png', content: buffer.toString('base64') }]);
-                    deliveredVia = 'email';
-                    viaEmail++;
-                } else {
+                // Respect what the attendee chose on the event page, but never lose a certificate: if their chosen
+                // channel fails (e.g. they blocked the bot) try the other one, and finally a push notice that points
+                // to /certificates, where the image can always be downloaded.
+                const order = attendee.certificate_delivery === 'email' ? ['email', 'telegram'] : ['telegram', 'email'];
+                const ext = file.mime === 'image/jpeg' ? 'jpg' : 'png';
+                let deliveredVia = null;
+                for (const channel of order) {
+                    if (channel === 'email' && attendee.email) {
+                        const sent = await sendEmail(attendee.email, `Sertifikatingiz — ${event.title}`,
+                            certificateEmailHtml({ recipientName, eventTitle: event.title, verifyUrl, imageUrl: uploadResult.url }),
+                            [{ filename: `sertifikat-${code}.${ext}`, content: file.buffer.toString('base64'), content_type: file.mime }]);
+                        if (sent && sent.ok) { deliveredVia = 'email'; viaEmail++; break; }
+                    } else if (channel === 'telegram' && attendee.telegram_chat_id) {
+                        try {
+                            await sendCertificateToTelegram(attendee.telegram_chat_id, file, code,
+                                `🎓 Tabriklaymiz, ${escapeHtmlForTelegram(recipientName)}!\n\n"${escapeHtmlForTelegram(event.title)}" tadbirida ishtirok etganingiz uchun sertifikatingiz tayyor.\n\n🔎 Haqiqiyligini tekshirish: ${verifyUrl}`);
+                            deliveredVia = 'telegram'; viaTelegram++; break;
+                        } catch (e) { console.error('Certificate Telegram delivery failed for', attendee.id, e.message); }
+                    }
+                }
+                if (!deliveredVia) {
                     notifyUser(attendee.id, {
                         type: 'certificate',
                         content: `🎓 "${event.title}" tadbiri uchun sertifikatingiz tayyor!`,
@@ -8195,6 +8355,255 @@ app.put('/api/events/:id/full-name', async (req, res) => {
         res.json({ success: true, fullName: check.value });
     } catch (err) {
         console.error('api/events/:id/full-name error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// ---------- Organizer certificate editor ----------
+// An organizer uploads their own certificate design, places the name, picks a font and colour, and sends it to
+// the admin ("submitted"). Sending the certificates to attendees stays an admin action (/sertifikat in the bot).
+const CERT_SAMPLE_NAME = 'Aliyev Vali';
+const CERT_SAMPLE_LONG_NAME = 'Abdurahmonov Muhammadjon Sherzod o‘g‘li';
+const CERT_PREVIEW_CODE = 'BM-7K3QX9WD';
+
+// Reads width/height from the first bytes of a PNG / JPEG / WebP file, so an absurdly large image can be refused
+// BEFORE it is decoded into memory. Returns { w, h, type } or null if it is not one of those formats.
+function readImageSize(buf) {
+    if (!Buffer.isBuffer(buf)) return null;
+    if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+        return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20), type: 'png' };
+    }
+    if (buf.length > 4 && buf[0] === 0xFF && buf[1] === 0xD8) {
+        let i = 2;
+        while (i + 9 < buf.length) {
+            if (buf[i] !== 0xFF) { i++; continue; }
+            const marker = buf[i + 1];
+            if (marker === 0xFF) { i++; continue; }
+            if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+            const len = buf.readUInt16BE(i + 2);
+            if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+                return { w: buf.readUInt16BE(i + 7), h: buf.readUInt16BE(i + 5), type: 'jpeg' };
+            }
+            i += 2 + len;
+        }
+        return null;
+    }
+    if (buf.length > 30 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') {
+        const kind = buf.toString('ascii', 12, 16);
+        if (kind === 'VP8X') return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3), type: 'webp' };
+        if (kind === 'VP8 ') return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff, type: 'webp' };
+        if (kind === 'VP8L') { const b = buf.readUInt32LE(21); return { w: (b & 0x3fff) + 1, h: ((b >> 14) & 0x3fff) + 1, type: 'webp' }; }
+    }
+    return null;
+}
+
+function certTemplateToJson(row) {
+    if (!row) return null;
+    return {
+        id: Number(row.id),
+        imageUrl: row.image_url,
+        x: Number(row.name_x_pct),
+        y: Number(row.name_y_pct),
+        size: Number(row.name_size_pct) || certRender.LAYOUT.defaultSizePct,
+        color: certRender.normalizeColor(row.name_color) || certRender.DEFAULT_COLOR,
+        font: certRender.isValidFontKey(row.font) ? row.font : certRender.DEFAULT_FONT,
+        status: row.status === 'submitted' ? 'submitted' : 'draft',
+        updatedAt: row.updated_at ? Number(row.updated_at) : null
+    };
+}
+
+// Rounds to 1 decimal and keeps the value inside [lo, hi]; null if it is not a number.
+function clampNum(value, lo, hi) {
+    const n = Number(value);
+    if (value === null || value === '' || !Number.isFinite(n)) return null;
+    return Math.round(Math.min(hi, Math.max(lo, n)) * 10) / 10;
+}
+
+// Every editor endpoint: must be logged in, the event must exist, and the person must manage it
+// (creator or team member, the same rule as the ticket scanner).
+async function certEditorContext(req, res) {
+    res.set('Cache-Control', 'no-store');
+    if (!req.session.userId) { res.status(401).json({ error: 'Unauthorized' }); return null; }
+    const eventId = Number(req.params.id);
+    const event = Number.isInteger(eventId) ? await getEventById(eventId) : null;
+    if (!event) { res.status(404).json({ error: 'Tadbir topilmadi' }); return null; }
+    if (!(await isEventManager(eventId, req.session.userId))) { res.status(403).json({ error: 'Ruxsat yo‘q' }); return null; }
+    if (!certRender.isAvailable()) {
+        res.status(503).json({ error: 'Sertifikat muharriri hozircha mavjud emas. Birozdan so‘ng urinib ko‘ring.', unavailable: true });
+        return null;
+    }
+    return { event, eventId, userId: req.session.userId };
+}
+
+// Checked BEFORE the file is read into memory, so a stranger cannot make the server buffer 12 MB uploads.
+function certUploadGate(req, res, next) {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    next();
+}
+function certImageUpload(req, res, next) {
+    certUpload.single('image')(req, res, (err) => {
+        if (!err) return next();
+        const tooBig = err.code === 'LIMIT_FILE_SIZE';
+        res.status(400).json({ error: tooBig ? 'Rasm 12 MB dan oshmasligi kerak' : 'Faylni yuklab bo‘lmadi' });
+    });
+}
+const certUserKey = (req) => String(req.session.userId || clientIp(req));
+
+app.get('/api/events/:id/certificate-template', async (req, res) => {
+    const c = await certEditorContext(req, res);
+    if (!c) return;
+    try {
+        const tpl = await getEventCertificateTemplate(c.eventId);
+        const { checkedIn, pending } = await getCertificateRecipients(c.eventId);
+        res.json({
+            event: { id: c.event.id, title: c.event.title },
+            template: certTemplateToJson(tpl),
+            fonts: certRender.CERT_FONTS.map(f => ({ key: f.key, label: f.label, family: f.family, url: '/fonts/' + f.file })),
+            colors: certRender.CERT_COLORS,
+            layout: certRender.LAYOUT,
+            defaults: { x: 50, y: 50, size: certRender.LAYOUT.defaultSizePct, color: certRender.DEFAULT_COLOR, font: certRender.DEFAULT_FONT },
+            samples: { short: CERT_SAMPLE_NAME, long: CERT_SAMPLE_LONG_NAME },
+            stats: { checkedIn: checkedIn.length, pending: pending.length }
+        });
+    } catch (err) {
+        console.error('api/events/:id/certificate-template GET error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Upload (or replace) the design image. The position/font/colour the organizer already chose are kept on replace.
+app.post('/api/events/:id/certificate-template/image', certUploadGate,
+    limit('cert-tpl-upload', 12, 60 * 60 * 1000, certUserKey), certImageUpload, async (req, res) => {
+    const c = await certEditorContext(req, res);
+    if (!c) return;
+    try {
+        const buf = req.file && req.file.buffer;
+        if (!buf) return res.status(400).json({ error: 'Rasm tanlanmadi' });
+        const size = readImageSize(buf);
+        if (!size) return res.status(400).json({ error: 'Faqat JPG, PNG yoki WEBP rasm yuklang' });
+        if (Math.min(size.w, size.h) < 500) return res.status(400).json({ error: 'Rasm juda kichik (kamida 500 piksel bo‘lsin)' });
+        if (size.w * size.h > 36e6) return res.status(400).json({ error: 'Rasm juda katta (36 megapikseldan oshmasin)' });
+
+        // Decoding proves it is a real image; a design larger than 4200 px on its long side is scaled down.
+        let finalBuf;
+        try { finalBuf = (await runCertificateJob(() => certRender.inspectTemplate(buf, { maxSide: 4200 }))).buffer; }
+        catch (e) { return res.status(400).json({ error: 'Rasmni o‘qib bo‘lmadi. Boshqa fayl bilan urinib ko‘ring.' }); }
+
+        const up = await uploadImage(finalBuf);
+        if (!up.ok) return res.status(502).json({ error: 'Rasmni saqlab bo‘lmadi. Birozdan so‘ng urinib ko‘ring.' });
+
+        const existing = await getEventCertificateTemplate(c.eventId);
+        if (existing) {
+            await replaceEventTemplateImage(existing.id, up.url);
+        } else {
+            await createCertificateTemplate({
+                name: `${c.event.title} — sertifikat`.slice(0, 120), imageUrl: up.url,
+                nameXPct: 50, nameYPct: 50, nameSizePct: certRender.LAYOUT.defaultSizePct,
+                nameColor: certRender.DEFAULT_COLOR, font: certRender.DEFAULT_FONT,
+                eventId: c.eventId, createdBy: c.userId, status: 'draft'
+            });
+        }
+        certTemplateCache.set(up.url, finalBuf);   // the next preview needs no download
+        res.json({ template: certTemplateToJson(await getEventCertificateTemplate(c.eventId)) });
+    } catch (err) {
+        console.error('certificate-template image error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// Save position / size / colour / font. A real change turns a "submitted" design back into a draft,
+// because the admin approved a different-looking one.
+app.put('/api/events/:id/certificate-template', limit('cert-tpl-save', 120, 60 * 60 * 1000, certUserKey), async (req, res) => {
+    const c = await certEditorContext(req, res);
+    if (!c) return;
+    try {
+        const b = req.body || {};
+        const x = clampNum(b.x, 0, 100), y = clampNum(b.y, 0, 100);
+        const size = clampNum(b.size, certRender.LAYOUT.minSizePct, certRender.LAYOUT.maxSizePct);
+        const color = certRender.normalizeColor(b.color);
+        if (x === null || y === null || size === null) return res.status(400).json({ error: 'Noto‘g‘ri qiymat' });
+        if (!color) return res.status(400).json({ error: 'Rang noto‘g‘ri' });
+        if (!certRender.isValidFontKey(b.font)) return res.status(400).json({ error: 'Shrift noto‘g‘ri' });
+
+        const tpl = await getEventCertificateTemplate(c.eventId);
+        if (!tpl) return res.status(404).json({ error: 'Avval sertifikat rasmini yuklang' });
+        const cur = certTemplateToJson(tpl);
+        const changed = Math.abs(cur.x - x) > 0.04 || Math.abs(cur.y - y) > 0.04 || Math.abs(cur.size - size) > 0.04 ||
+            cur.color !== color || cur.font !== b.font;
+        await saveEventTemplateStyle(tpl.id, {
+            nameXPct: x, nameYPct: y, nameSizePct: size, nameColor: color, font: b.font,
+            status: changed ? 'draft' : cur.status
+        });
+        res.json({ template: certTemplateToJson(await getEventCertificateTemplate(c.eventId)) });
+    } catch (err) {
+        console.error('certificate-template PUT error:', err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
+// The exact result, drawn by the same code that makes the real certificates (with a sample name), without saving.
+app.post('/api/events/:id/certificate-template/preview', limit('cert-tpl-preview', 40, 10 * 60 * 1000, certUserKey), async (req, res) => {
+    const c = await certEditorContext(req, res);
+    if (!c) return;
+    try {
+        const tpl = await getEventCertificateTemplate(c.eventId);
+        if (!tpl) return res.status(404).json({ error: 'Avval sertifikat rasmini yuklang' });
+        const b = req.body || {};
+        const cur = certTemplateToJson(tpl);
+        const x = clampNum(b.x, 0, 100), y = clampNum(b.y, 0, 100);
+        const size = clampNum(b.size, certRender.LAYOUT.minSizePct, certRender.LAYOUT.maxSizePct);
+        const sample = typeof b.sample === 'string' && b.sample.trim() ? b.sample.trim().slice(0, 80) : CERT_SAMPLE_NAME;
+        const file = await generateCertificateFile(tpl.image_url, sample,
+            x === null ? cur.x : x, y === null ? cur.y : y, CERT_PREVIEW_CODE, {
+                sizePct: size === null ? cur.size : size,
+                color: certRender.normalizeColor(b.color) || cur.color,
+                font: certRender.isValidFontKey(b.font) ? b.font : cur.font,
+                maxSide: 1400, jpeg: true, jpegQuality: 88
+            });
+        res.set({ 'Content-Type': file.mime, 'Cache-Control': 'no-store' });
+        res.send(file.buffer);
+    } catch (err) {
+        console.error('certificate-template preview error:', err);
+        res.status(500).json({ error: 'Namunani tayyorlab bo‘lmadi. Qaytadan urinib ko‘ring.' });
+    }
+});
+
+// "I'm done": marks the design ready and tells the admin, with a picture of it and a button to send.
+app.post('/api/events/:id/certificate-template/submit', limit('cert-tpl-submit', 6, 60 * 60 * 1000, certUserKey), async (req, res) => {
+    const c = await certEditorContext(req, res);
+    if (!c) return;
+    try {
+        const tpl = await getEventCertificateTemplate(c.eventId);
+        if (!tpl) return res.status(404).json({ error: 'Avval sertifikat rasmini yuklang' });
+        if (tpl.status === 'submitted') return res.json({ template: certTemplateToJson(tpl), alreadySubmitted: true });
+
+        await setCertificateTemplateStatus(tpl.id, 'submitted');
+        const fresh = await getEventCertificateTemplate(c.eventId);
+        const cur = certTemplateToJson(fresh);
+
+        // Tell the admin. A failure here must not undo the organizer's submission: the design still shows up
+        // (with a star) in the admin's /sertifikat list for this event.
+        try {
+            const organizer = await getUserById(c.userId);
+            const { checkedIn, pending } = await getCertificateRecipients(c.eventId);
+            const file = await generateCertificateFile(fresh.image_url, CERT_SAMPLE_NAME, cur.x, cur.y, CERT_PREVIEW_CODE, {
+                sizePct: cur.size, color: cur.color, font: cur.font, maxSide: 1400, jpeg: true, jpegQuality: 88
+            });
+            const caption =
+                `🎓 <b>Yangi sertifikat dizayni</b>\n\n` +
+                `Tadbir: <b>${escapeHtmlForTelegram(c.event.title)}</b> (ID ${c.event.id})\n` +
+                `Tashkilotchi: @${escapeHtmlForTelegram(organizer ? organizer.username : '?')}\n` +
+                `✅ Kirgan: ${checkedIn.length} · 📨 Hali yuborilmagan: ${pending.length}\n\n` +
+                `Namuna yuqorida. Tugmani bosganingizda hali hech narsa yuborilmaydi — avval tasdiq so‘raladi.`;
+            await sendToAllAdmins(chatId => sendTelegramPhotoTo(chatId, file.buffer, 'preview.jpg', caption, {
+                inline_keyboard: [[{ text: '📤 Sertifikatlarni yuborish…', callback_data: `cert:tpl_select:${c.event.id}:${fresh.id}` }]]
+            }));
+        } catch (e) {
+            console.error('Could not notify the admin about a submitted certificate design:', e);
+        }
+        res.json({ template: cur });
+    } catch (err) {
+        console.error('certificate-template submit error:', err);
         res.status(500).json({ error: 'Server error' });
     }
 });
