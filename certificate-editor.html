@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<script src="/theme.js"></script>
+<meta charset="UTF-8">
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="/favicon.png">
+<meta name="theme-color" content="#2D1B69">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="BirMillat">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<title>BirMillat – Sertifikat dizayni</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="stylesheet" href="/style.css">
+<script src="/interactions.js" defer></script>
+<meta name="robots" content="noindex">
+<style>
+body { font-family: 'Inter', sans-serif; }
+.ce-shell { max-width: 1120px; margin: 0 auto; padding: 1.6rem 1.2rem 4rem; }
+.back-link { display: inline-flex; align-items: center; gap: .5rem; color: var(--color-text-muted); text-decoration: none; font-size: .86rem; font-weight: 600; margin-bottom: 1rem; }
+.back-link:hover { color: var(--color-primary); }
+.ce-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .8rem; margin-bottom: 1.2rem; }
+.ce-head h1 { font-family: 'Sora', sans-serif; font-size: 1.45rem; margin: 0 0 .3rem; }
+.ce-head p { color: var(--color-text-muted); font-size: .9rem; margin: 0; }
+.chip { display: inline-flex; align-items: center; gap: .4rem; font-size: .78rem; font-weight: 700; padding: .35rem .8rem; border-radius: 999px; white-space: nowrap; }
+.chip.draft { background: var(--color-warning-bg); color: var(--color-warning); }
+.chip.submitted { background: var(--color-success-bg); color: var(--color-success); }
+
+.ce-grid { display: grid; gap: 1.2rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 920px) { .ce-grid { grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); } .stage-card { position: sticky; top: 88px; } }
+.stage-card { padding: .9rem; z-index: 5; }
+.stage-wrap { background: repeating-conic-gradient(rgba(127,127,127,.12) 0% 25%, transparent 0% 50%) 50% / 18px 18px; border-radius: 12px; overflow: hidden; display: flex; justify-content: center; }
+#stage { display: block; max-width: 100%; height: auto; touch-action: none; cursor: crosshair; outline-offset: 3px; }
+@media (max-width: 919px) { .stage-card { position: sticky; top: 62px; } #stage { max-height: 40vh; width: auto; } }
+.stage-hint { font-size: .8rem; color: var(--color-text-muted); margin: .6rem .2rem 0; display: flex; gap: .5rem; align-items: center; }
+.stage-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .7rem; }
+
+.panel { padding: 1.1rem 1.1rem 1.2rem; }
+.panel + .panel { margin-top: 1rem; }
+.panel h3 { font-family: 'Sora', sans-serif; font-size: .95rem; margin: 0 0 .8rem; display: flex; align-items: center; gap: .5rem; }
+.panel h3 i { color: var(--color-primary); }
+.fonts { display: grid; grid-template-columns: repeat(2, 1fr); gap: .5rem; }
+.font-btn { border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text); border-radius: 12px; padding: .55rem .6rem .5rem; cursor: pointer; text-align: center; transition: border-color .15s, transform .15s; }
+.font-btn:hover { transform: translateY(-1px); border-color: var(--color-primary-light); }
+.font-btn.on { border-color: var(--color-primary); box-shadow: 0 0 0 3px rgba(74,47,158,.18); }
+.font-btn .sample { display: block; font-size: 1.35rem; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.font-btn .label { display: block; font-size: .72rem; color: var(--color-text-muted); font-weight: 600; margin-top: .1rem; }
+.swatches { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
+.swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--color-border); cursor: pointer; padding: 0; position: relative; box-shadow: inset 0 0 0 2px var(--color-surface); }
+.swatch.on { border-color: var(--color-primary); box-shadow: inset 0 0 0 2px var(--color-surface), 0 0 0 3px rgba(74,47,158,.25); }
+.swatch-custom { position: relative; width: 34px; height: 34px; border-radius: 50%; border: 2px dashed var(--color-border); overflow: hidden; cursor: pointer; display: grid; place-items: center; color: var(--color-text-muted); font-size: .8rem; }
+.swatch-custom.on { border: 2px solid var(--color-primary); }
+.swatch-custom input { position: absolute; inset: -6px; width: 60px; height: 60px; opacity: 0; cursor: pointer; }
+.row { display: flex; align-items: center; gap: .7rem; }
+.row + .row { margin-top: .7rem; }
+.row label { font-size: .82rem; font-weight: 600; color: var(--color-text-muted); min-width: 64px; }
+input[type=range] { flex: 1; accent-color: var(--color-primary); }
+.val { font-variant-numeric: tabular-nums; font-size: .82rem; min-width: 3.2em; text-align: right; color: var(--color-text-muted); }
+.nudge { display: grid; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(2, 40px); gap: .35rem; }
+.nudge button { font-size: 1.1rem; }
+.nudge button, .mini-btn { border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text); border-radius: 10px; cursor: pointer; font-weight: 700; }
+.nudge button:hover, .mini-btn:hover { border-color: var(--color-primary-light); }
+.nudge .up { grid-column: 2; grid-row: 1; } .nudge .lf { grid-column: 1; grid-row: 2; } .nudge .dn { grid-column: 2; grid-row: 2; } .nudge .rt { grid-column: 3; grid-row: 2; }
+.mini-btn { padding: .5rem .8rem; font-size: .8rem; }
+.seg { display: inline-flex; border: 1.5px solid var(--color-border); border-radius: 10px; overflow: hidden; }
+.seg button { border: none; background: var(--color-surface); color: var(--color-text-muted); padding: .45rem .8rem; font-size: .8rem; font-weight: 600; cursor: pointer; }
+.seg button.on { background: var(--color-primary-solid); color: #fff; }
+.name-input { flex: 1; min-width: 0; padding: .55rem .8rem; border-radius: 10px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text); font-size: .9rem; }
+.btn-row { display: flex; flex-wrap: wrap; gap: .6rem; }
+.ce-btn { border: none; cursor: pointer; border-radius: var(--radius-btn); font-weight: 700; font-size: .9rem; padding: .8rem 1.2rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; transition: transform .18s cubic-bezier(.34,1.56,.64,1), opacity .2s; }
+.ce-btn:hover:not(:disabled) { transform: scale(1.03); }
+.ce-btn:disabled { opacity: .55; cursor: not-allowed; }
+.ce-btn.primary { background: var(--color-primary-solid); color: #fff; }
+.ce-btn.ghost { background: transparent; color: var(--color-primary); border: 1.5px solid var(--color-primary); }
+.ce-btn.block { width: 100%; }
+.save-state { font-size: .78rem; color: var(--color-text-muted); min-height: 1.2em; margin-top: .6rem; }
+.note { font-size: .82rem; line-height: 1.6; color: var(--color-text-muted); margin: .7rem 0 0; }
+
+.upload-card { max-width: 560px; margin: 1rem auto; padding: 2rem 1.4rem; text-align: center; }
+.drop { border: 2px dashed var(--color-border); border-radius: 16px; padding: 2rem 1rem; cursor: pointer; transition: border-color .2s, background .2s; }
+.drop:hover, .drop.over { border-color: var(--color-primary); background: rgba(74,47,158,.05); }
+.drop i { font-size: 2.2rem; color: var(--color-primary); margin-bottom: .7rem; display: block; }
+.tips { text-align: left; font-size: .85rem; line-height: 1.7; color: var(--color-text-muted); margin: 1.2rem 0 0; padding-left: 1.2rem; }
+.exact-card { margin-top: 1rem; padding: 1rem; display: none; }
+.exact-card.show { display: block; }
+.exact-card img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--color-border); }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(20px); background: #1A1625; color: #fff; padding: .7rem 1.2rem; border-radius: 12px; font-size: .88rem; opacity: 0; pointer-events: none; transition: all .25s; z-index: 999; max-width: 90vw; }
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.err { background: var(--color-error); }
+.denied-note { text-align: center; padding: 4rem 1.5rem; color: var(--color-text-muted); line-height: 1.7; }
+</style>
+</head>
+<body>
+    <nav class="navbar">
+        <a href="/home" class="logo"><svg width="160" height="45" viewBox="0 0 320 90" xmlns="http://www.w3.org/2000/svg" style="display:block;">
+      <g transform="translate(45,45)">
+        <g transform="rotate(-18)"><ellipse cx="-10" cy="0" rx="20" ry="36" fill="none" stroke="#2D1B69" stroke-width="10"/></g>
+        <g transform="rotate(18)"><ellipse cx="10" cy="0" rx="20" ry="36" fill="none" stroke="#FF6B5B" stroke-width="10"/></g>
+        <g transform="rotate(-18)"><path d="M -30 0 A 20 36 0 0 1 11 0" fill="none" stroke="#2D1B69" stroke-width="10" stroke-linecap="round"/></g>
+      </g>
+      <text x="95" y="53" font-size="34" font-weight="700" fill="#2D1B69" font-family="Sora, -apple-system, sans-serif">Bir<tspan fill="#FF6B5B">Millat</tspan></text>
+    </svg></a>
+        <button class="nav-toggle" id="navToggle" aria-label="Menyu"><i class="fas fa-bars"></i></button>
+        <div class="nav-links" id="navLinks">
+            <button class="sidebar-close" id="sidebarClose" aria-label="Yopish"><i class="fas fa-xmark"></i></button>
+            <a href="/home"><i class="fas fa-house"></i> <span data-i18n="nav.home">Bosh sahifa</span></a>
+            <a href="/events" class="active"><i class="fas fa-calendar-days"></i> <span data-i18n="nav.events">Tadbirlar</span></a>
+            <a href="/profile"><i class="fas fa-user"></i> <span data-i18n="nav.profile">Profil</span></a>
+            <a href="/logout"><i class="fas fa-right-from-bracket"></i> <span data-i18n="nav.logout">Chiqish</span></a>
+        </div>
+        <a class="user-badge" id="userBadge" href="/profile"><img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ...</a>
+        <div class="lang-switcher">
+            <button class="lang-switcher-btn" type="button" aria-label="Tilni tanlang"><i class="fas fa-globe lang-globe"></i><span class="lang-switcher-label">UZ</span><i class="fas fa-chevron-down lang-chev"></i></button>
+            <div class="lang-switcher-panel">
+                <button class="lang-option" data-lang="uz" type="button">O'zbek</button>
+                <button class="lang-option" data-lang="qq" type="button">Qaraqalpaqsha</button>
+                <button class="lang-option" data-lang="ru" type="button">Русский</button>
+                <button class="lang-option" data-lang="en" type="button">English</button>
+            </div>
+        </div>
+        <button class="theme-toggle" id="themeToggle" aria-label="Mavzuni almashtirish"><i class="fas fa-moon"></i></button>
+</nav>
+<div class="sidebar-overlay" id="sidebarOverlay"></div>
+    <div class="ce-shell reveal" id="root">
+        <p style="color:var(--color-text-muted); text-align:center; padding:3rem 0;">Yuklanmoqda...</p>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+        // Text written by other members is untrusted: escape it before putting it into HTML.
+        function esc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+            });
+        }
+        const eventId = window.location.pathname.split('/').filter(Boolean)[1];   // /events/:id/certificate
+        const API = '/api/events/' + encodeURIComponent(eventId) + '/certificate-template';
+        const $ = (id) => document.getElementById(id);
+
+        let cfg = null;                 // fonts, colours, layout numbers (from the server: one source of truth)
+        let tpl = null;                 // the saved design, or null before the first upload
+        let st = { x: 50, y: 50, size: 6.5, color: '#111111', font: 'modern' };   // what the editor currently shows
+        let sample = { mode: 'short', text: '' };
+        let img = null, stage = null, ctx = null, dragging = false;
+        let saveTimer = null, saving = null, dirty = false, exactUrl = null;
+
+        function toast(msg, isErr) {
+            const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (isErr ? ' err' : '');
+            clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = 'toast'; }, 3200);
+        }
+
+        async function api(path, opts) {
+            const res = await fetch(API + path, opts);
+            let data = null;
+            try { data = await res.json(); } catch (e) { /* not JSON */ }
+            if (!res.ok) { const err = new Error((data && data.error) || 'Xatolik yuz berdi'); err.status = res.status; err.data = data; throw err; }
+            return data;
+        }
+
+        async function loadMe() {
+            const res = await fetch('/api/me');
+            if (!res.ok) { window.location.href = '/login?next=' + encodeURIComponent(location.pathname); return null; }
+            const me = await res.json();
+            $('userBadge').innerHTML = '<img src="/icons/icon-user.svg" alt="" style="width:12px; height:12px; vertical-align:-1px;"> ' + esc(me.username);
+            return me;
+        }
+
+        // ---------- fonts: the SAME files the server draws with ----------
+        function fontFamilyCss(key, px) {
+            const f = cfg.fonts.find(x => x.key === key) || cfg.fonts[0];
+            const fb = (cfg.fonts.find(x => x.key === 'modern') || cfg.fonts[0]).family;
+            return px + 'px "' + f.family + '", "' + fb + '", sans-serif';
+        }
+        async function loadFonts() {
+            await Promise.allSettled(cfg.fonts.map(async (f) => {
+                const face = new FontFace(f.family, 'url(' + f.url + ')');
+                await face.load();
+                document.fonts.add(face);
+            }));
+            renderFontPicker(); redraw();
+        }
+
+        // Mirrors normalizeName() on the server: apostrophes become proper typographic ones.
+        function normalizeName(t) {
+            return String(t == null ? '' : t).replace(/[\u02bb\u2018]/g, '\u2018').replace(/['`\u00b4\u02bc\u2019]/g, '\u2019').replace(/\s+/g, ' ').trim().slice(0, 80);
+        }
+        function sampleName() {
+            if (sample.mode === 'long') return cfg.samples.long;
+            if (sample.mode === 'custom' && sample.text.trim()) return sample.text;
+            return cfg.samples.short;
+        }
+
+        // ---------- drawing: the same arithmetic as lib/certificate-render.js ----------
+        function layoutName(text, W, H) {
+            const L = cfg.layout;
+            let px = (H * st.size / 100) / L.lineHeightFactor;
+            ctx.font = fontFamilyCss(st.font, px);
+            let width = ctx.measureText(text).width;
+            const maxW = W * L.maxWidthFraction;
+            if (width > maxW && width > 0) { px = px * (maxW / width); ctx.font = fontFamilyCss(st.font, px); width = ctx.measureText(text).width; }
+            const m = ctx.measureText(text);
+            const asc = isFinite(m.fontBoundingBoxAscent) ? m.fontBoundingBoxAscent : px * 0.8;
+            const desc = isFinite(m.fontBoundingBoxDescent) ? m.fontBoundingBoxDescent : px * 0.2;
+            return { px: px, width: width, asc: asc, desc: desc, baselineShift: (asc - desc) / 2 };
+        }
+        function drawStamp(W, H) {
+            const L = cfg.layout;
+            const px = Math.max(14, Math.round(W / L.stampFontDivisor));
+            ctx.font = fontFamilyCss('classic', px);
+            const label = 'ID: BM-7K3QX9WD  |  birmillat.uz/sertifikat';
+            const m = ctx.measureText(label);
+            const asc = isFinite(m.fontBoundingBoxAscent) ? m.fontBoundingBoxAscent : px * 0.8;
+            const desc = isFinite(m.fontBoundingBoxDescent) ? m.fontBoundingBoxDescent : px * 0.2;
+            const padX = Math.round(px * 0.9), padY = Math.round(px * 0.45);
+            const pw = Math.round(m.width + padX * 2), ph = Math.round(asc + desc + padY * 2);
+            const x = Math.max(0, Math.round((W - pw) / 2)), y = Math.max(0, Math.round(H - ph - H * L.stampBottomFraction));
+            const r = Math.round(ph / 4);
+            ctx.fillStyle = 'rgba(255,255,255,0.88)';
+            ctx.beginPath();
+            ctx.moveTo(x + r, y); ctx.lineTo(x + pw - r, y); ctx.quadraticCurveTo(x + pw, y, x + pw, y + r);
+            ctx.lineTo(x + pw, y + ph - r); ctx.quadraticCurveTo(x + pw, y + ph, x + pw - r, y + ph);
+            ctx.lineTo(x + r, y + ph); ctx.quadraticCurveTo(x, y + ph, x, y + ph - r);
+            ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#111111'; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+            ctx.fillText(label, x + pw / 2, y + ph / 2 + (asc - desc) / 2);
+        }
+        function redraw() {
+            if (!ctx || !img || !cfg) return;
+            const W = stage.width, H = stage.height;
+            ctx.clearRect(0, 0, W, H);
+            ctx.drawImage(img, 0, 0, W, H);
+            const text = normalizeName(sampleName());
+            if (text) {
+                const lay = layoutName(text, W, H);
+                const cx = W * st.x / 100, cy = H * st.y / 100;
+                ctx.fillStyle = st.color; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+                ctx.fillText(text, cx, cy + lay.baselineShift);
+                // editor-only helper marks (the real certificate has none): the name's frame, and a centre line
+                ctx.save();
+                ctx.setLineDash([8, 6]); ctx.lineWidth = Math.max(1.5, W / 700);
+                ctx.strokeStyle = 'rgba(255,107,91,.95)';
+                ctx.strokeRect(cx - lay.width / 2 - 6, cy - (lay.asc + lay.desc) / 2, lay.width + 12, lay.asc + lay.desc);
+                if (dragging || Math.abs(st.x - 50) < 0.05) {
+                    ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke();
+                }
+                ctx.restore();
+            }
+            drawStamp(W, H);
+        }
+
+        // ---------- views ----------
+        function statusChip() {
+            const sub = tpl && tpl.status === 'submitted';
+            return sub ? '<span class="chip submitted"><i class="fas fa-circle-check"></i> Adminga yuborilgan</span>'
+                       : '<span class="chip draft"><i class="fas fa-pen"></i> Qoralama</span>';
+        }
+        function renderHead() {
+            return '<a href="/events/' + encodeURIComponent(eventId) + '" class="back-link"><i class="fas fa-arrow-left"></i> ' + esc(cfg.event.title) + '</a>' +
+                '<div class="ce-head"><div><h1>Sertifikat dizayni</h1>' +
+                '<p>Kelgan ishtirokchilar: <b>' + cfg.stats.checkedIn + '</b> · Sertifikat olmaganlar: <b>' + cfg.stats.pending + '</b></p></div>' +
+                '<div id="chipBox">' + (tpl ? statusChip() : '') + '</div></div>';
+        }
+
+        function renderUpload() {
+            $('root').innerHTML = renderHead() + `
+                <div class="card upload-card">
+                    <h2 style="font-family:'Sora',sans-serif; font-size:1.15rem; margin:0 0 .4rem;">Sertifikat dizaynini yuklang</h2>
+                    <p style="color:var(--color-text-muted); font-size:.9rem; margin:0 0 1.2rem;">Canva, Photoshop yoki boshqa dasturda tayyorlangan rasm. Ismni keyingi qadamda joylaymiz.</p>
+                    <label class="drop" id="drop" for="fileInput">
+                        <i class="fas fa-cloud-arrow-up"></i>
+                        <b>Rasmni tanlang yoki shu yerga tashlang</b>
+                        <div style="font-size:.8rem; color:var(--color-text-muted); margin-top:.4rem;">JPG, PNG yoki WEBP · 12 MB gacha</div>
+                    </label>
+                    <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" hidden>
+                    <ul class="tips">
+                        <li>Ism yoziladigan joyni <b>bo‘sh</b> qoldiring.</li>
+                        <li>Eng yaxshi sifat uchun A4 o‘lchamida (masalan 3508×2480 piksel) yuklang.</li>
+                        <li>Pastki markazda kichik <b>ID belgisi</b> (sertifikat haqiqiyligi uchun) avtomatik chiqadi — u yerga muhim narsa qo‘ymang.</li>
+                    </ul>
+                </div>`;
+            wireUpload();
+        }
+        function wireUpload() {
+            const input = $('fileInput'), drop = $('drop');
+            input.addEventListener('change', () => { if (input.files[0]) uploadFile(input.files[0]); });
+            ['dragenter', 'dragover'].forEach(e => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
+            ['dragleave', 'drop'].forEach(e => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
+            drop.addEventListener('drop', (ev) => { const f = ev.dataTransfer.files[0]; if (f) uploadFile(f); });
+        }
+
+        async function uploadFile(file) {
+            if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return toast('Faqat JPG, PNG yoki WEBP rasm yuklang', true);
+            if (file.size > 12 * 1024 * 1024) return toast('Rasm 12 MB dan oshmasligi kerak', true);
+            toast('Yuklanmoqda...');
+            const fd = new FormData(); fd.append('image', file);
+            try {
+                const data = await api('/image', { method: 'POST', body: fd });
+                const first = !tpl;
+                tpl = data.template;
+                if (first) { st = { x: tpl.x, y: tpl.y, size: tpl.size, color: tpl.color, font: tpl.font }; }
+                await showEditor();
+                toast('Rasm yuklandi ✓');
+            } catch (e) { toast(e.message, true); }
+        }
+
+        function renderFontPicker() {
+            const box = $('fonts'); if (!box) return;
+            box.innerHTML = cfg.fonts.map(f =>
+                '<button type="button" class="font-btn' + (st.font === f.key ? ' on' : '') + '" data-font="' + esc(f.key) + '" aria-pressed="' + (st.font === f.key) + '">' +
+                '<span class="sample" style="font-family:\'' + esc(f.family) + '\', sans-serif;">Aliyev Vali</span><span class="label">' + esc(f.label) + '</span></button>').join('');
+            box.querySelectorAll('.font-btn').forEach(b => b.addEventListener('click', () => { st.font = b.dataset.font; changed(); renderFontPicker(); }));
+        }
+        function renderSwatches() {
+            const box = $('swatches'); if (!box) return;
+            const cur = String(st.color).toLowerCase();
+            const preset = cfg.colors.some(c => c.hex.toLowerCase() === cur);
+            box.innerHTML = cfg.colors.map(c =>
+                '<button type="button" class="swatch' + (c.hex.toLowerCase() === cur ? ' on' : '') + '" data-color="' + esc(c.hex) + '" title="' + esc(c.label) + '" aria-label="' + esc(c.label) + '" style="background:' + esc(c.hex) + ';"></button>').join('') +
+                '<label class="swatch-custom' + (preset ? '' : ' on') + '" title="Boshqa rang"><i class="fas fa-plus"></i><input type="color" id="customColor" value="' + esc(/^#[0-9a-f]{6}$/i.test(cur) ? cur : '#111111') + '"></label>';
+            box.querySelectorAll('.swatch').forEach(b => b.addEventListener('click', () => { st.color = b.dataset.color; changed(); renderSwatches(); }));
+            $('customColor').addEventListener('input', (e) => { st.color = e.target.value; changed(); });
+            $('customColor').addEventListener('change', renderSwatches);
+        }
+
+        async function showEditor() {
+            $('root').innerHTML = renderHead() + `
+                <div class="ce-grid">
+                    <div>
+                        <div class="card stage-card">
+                            <div class="stage-wrap"><canvas id="stage" tabindex="0" aria-label="Sertifikat: ismni sudrab joylashtiring"></canvas></div>
+                            <div class="stage-hint"><i class="fas fa-hand-pointer"></i> Ismni sudrang yoki rasm ustiga bosing. Qizil chiziq — faqat tahrirlashda ko‘rinadi.</div>
+                            <div class="stage-actions">
+                                <button class="ce-btn ghost" id="exactBtn" type="button"><i class="fas fa-eye"></i> Aniq ko‘rinish</button>
+                                <button class="ce-btn ghost" id="replaceBtn" type="button"><i class="fas fa-image"></i> Rasmni almashtirish</button>
+                                <input type="file" id="replaceInput" accept="image/png,image/jpeg,image/webp" hidden>
+                            </div>
+                        </div>
+                        <div class="card exact-card" id="exactCard">
+                            <b style="font-size:.9rem;">Haqiqiy sertifikatdagidek ko‘rinish</b>
+                            <p class="note" style="margin:.3rem 0 .8rem;">Bu rasmni xuddi shu dastur chizadi, shuning uchun yuboriladigan sertifikat aynan shunday bo‘ladi.</p>
+                            <div id="exactBody"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="card panel">
+                            <h3><i class="fas fa-font"></i> Shrift</h3>
+                            <div class="fonts" id="fonts"></div>
+                        </div>
+                        <div class="card panel">
+                            <h3><i class="fas fa-palette"></i> Rang</h3>
+                            <div class="swatches" id="swatches"></div>
+                        </div>
+                        <div class="card panel">
+                            <h3><i class="fas fa-up-down-left-right"></i> Joyi va o‘lchami</h3>
+                            <div class="row"><label for="sizeRange">O‘lcham</label><input type="range" id="sizeRange" min="${cfg.layout.minSizePct}" max="${cfg.layout.maxSizePct}" step="0.5"><span class="val" id="sizeVal"></span></div>
+                            <div class="row" style="align-items:flex-start;">
+                                <label>Joyi</label>
+                                <div class="nudge">
+                                    <button type="button" class="up" data-dx="0" data-dy="-0.5" aria-label="Yuqoriga">&uarr;</button>
+                                    <button type="button" class="lf" data-dx="-0.5" data-dy="0" aria-label="Chapga">&larr;</button>
+                                    <button type="button" class="dn" data-dx="0" data-dy="0.5" aria-label="Pastga">&darr;</button>
+                                    <button type="button" class="rt" data-dx="0.5" data-dy="0" aria-label="O‘ngga">&rarr;</button>
+                                </div>
+                                <button type="button" class="mini-btn" id="centerBtn" style="margin-left:auto;"><i class="fas fa-arrows-left-right-to-line"></i> Markazga</button>
+                            </div>
+                        </div>
+                        <div class="card panel">
+                            <h3><i class="fas fa-user"></i> Sinov uchun ism</h3>
+                            <div class="row">
+                                <div class="seg" id="seg"><button type="button" data-mode="short" class="on">Qisqa</button><button type="button" data-mode="long">Uzun</button></div>
+                                <input class="name-input" id="sampleInput" maxlength="80" placeholder="Yoki o‘z ismingizni yozing">
+                            </div>
+                            <p class="note">Uzun ism sig‘masa, avtomatik kichrayadi. Haqiqiy sertifikatda ishtirokchining ismi yoziladi.</p>
+                        </div>
+                        <div class="card panel">
+                            <div class="btn-row">
+                                <button class="ce-btn primary block" id="submitBtn" type="button"></button>
+                            </div>
+                            <div class="save-state" id="saveState"></div>
+                            <p class="note" id="submitNote"></p>
+                        </div>
+                    </div>
+                </div>`;
+
+            stage = $('stage'); ctx = stage.getContext('2d');
+            $('sizeRange').value = st.size;
+            renderFontPicker(); renderSwatches(); updateSizeLabel(); updateSubmitUi();
+            wireEditor();
+            await loadImage(tpl.imageUrl);
+            redraw();
+        }
+
+        function loadImage(url) {
+            return new Promise((resolve, reject) => {
+                const im = new Image();
+                im.onload = () => {
+                    img = im;
+                    // The preview works at up to 1600 px on the long side; all layout is in percentages, so it matches the real thing.
+                    const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+                    stage.width = Math.round(im.naturalWidth * k); stage.height = Math.round(im.naturalHeight * k);
+                    resolve();
+                };
+                im.onerror = () => { toast('Rasmni ochib bo‘lmadi', true); reject(new Error('image')); };
+                im.src = url;
+            });
+        }
+
+        function updateSizeLabel() { $('sizeVal').textContent = st.size.toFixed(1) + '%'; }
+        function updateSubmitUi() {
+            const sub = tpl && tpl.status === 'submitted';
+            const b = $('submitBtn');
+            b.disabled = !!sub;
+            b.innerHTML = sub ? '<i class="fas fa-circle-check"></i> Adminga yuborilgan' : '<i class="fas fa-paper-plane"></i> Tayyor — adminga yuborish';
+            $('submitNote').textContent = sub
+                ? 'Admin dizaynni ko‘rib chiqadi va tadbirga kelgan ishtirokchilarga sertifikatlarni yuboradi. Dizaynni o‘zgartirsangiz, qayta yuborishingiz kerak bo‘ladi.'
+                : 'O‘zgarishlar avtomatik saqlanadi. Tayyor bo‘lgach adminga yuboring: u ko‘rib chiqib, kelganlarga sertifikatni jo‘natadi.';
+            const box = $('chipBox'); if (box) box.innerHTML = tpl ? statusChip() : '';
+        }
+
+        // ---------- editing ----------
+        function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+        function setPos(x, y, snap) {
+            st.x = Math.round(clamp(x, 0, 100) * 10) / 10; st.y = Math.round(clamp(y, 0, 100) * 10) / 10;
+            if (snap && Math.abs(st.x - 50) < 1) st.x = 50;   // gentle snap to the horizontal centre, only while dragging
+            changed();
+        }
+        function changed() {
+            if (tpl && tpl.status === 'submitted') { tpl.status = 'draft'; updateSubmitUi(); }   // the server does the same on save
+            redraw(); scheduleSave();
+        }
+        function pointerToPct(ev) {
+            const r = stage.getBoundingClientRect();
+            return { x: (ev.clientX - r.left) / r.width * 100, y: (ev.clientY - r.top) / r.height * 100 };
+        }
+        function wireEditor() {
+            stage.addEventListener('pointerdown', (ev) => { dragging = true; stage.setPointerCapture(ev.pointerId); const p = pointerToPct(ev); setPos(p.x, p.y, true); });
+            stage.addEventListener('pointermove', (ev) => { if (dragging) { const p = pointerToPct(ev); setPos(p.x, p.y, true); } });
+            const stop = () => { if (dragging) { dragging = false; redraw(); } };
+            stage.addEventListener('pointerup', stop); stage.addEventListener('pointercancel', stop);
+            stage.addEventListener('keydown', (ev) => {
+                const step = ev.shiftKey ? 2 : 0.5, k = ev.key;
+                const d = k === 'ArrowLeft' ? [-step, 0] : k === 'ArrowRight' ? [step, 0] : k === 'ArrowUp' ? [0, -step] : k === 'ArrowDown' ? [0, step] : null;
+                if (d) { ev.preventDefault(); setPos(st.x + d[0], st.y + d[1]); }
+            });
+            document.querySelectorAll('.nudge button').forEach(b => b.addEventListener('click', () => setPos(st.x + Number(b.dataset.dx), st.y + Number(b.dataset.dy))));
+            $('centerBtn').addEventListener('click', () => { st.x = 50; changed(); });
+            $('sizeRange').addEventListener('input', (e) => { st.size = Number(e.target.value); updateSizeLabel(); changed(); });
+            $('seg').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+                sample.mode = b.dataset.mode; $('sampleInput').value = '';
+                $('seg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); redraw();
+            }));
+            $('sampleInput').addEventListener('input', (e) => {
+                sample.text = e.target.value; sample.mode = e.target.value.trim() ? 'custom' : 'short';
+                $('seg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.mode === sample.mode)); redraw();
+            });
+            $('replaceBtn').addEventListener('click', () => $('replaceInput').click());
+            $('replaceInput').addEventListener('change', (e) => { if (e.target.files[0]) uploadFile(e.target.files[0]); });
+            $('exactBtn').addEventListener('click', showExact);
+            $('submitBtn').addEventListener('click', submitDesign);
+            // fonts that finish loading later must repaint the canvas
+            if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', redraw);
+        }
+
+        // ---------- saving ----------
+        function setSaveText(t) { const el = $('saveState'); if (el) el.textContent = t; }
+        function scheduleSave() {
+            dirty = true; setSaveText('Saqlanmoqda...');
+            clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 700);
+        }
+        async function saveNow() {
+            clearTimeout(saveTimer);
+            if (saving) { await saving; }
+            if (!dirty) return true;
+            dirty = false;
+            const body = { x: st.x, y: st.y, size: st.size, color: st.color, font: st.font };
+            saving = api('', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                .then((data) => { tpl.status = data.template.status; updateSubmitUi(); setSaveText(dirty ? 'Saqlanmoqda...' : 'Saqlandi ✓'); return true; })
+                .catch((e) => { dirty = true; setSaveText('Saqlanmadi — ' + e.message); return false; })
+                .finally(() => { saving = null; });
+            return saving;
+        }
+
+        async function showExact() {
+            const btn = $('exactBtn'); btn.disabled = true;
+            const card = $('exactCard'); card.classList.add('show');
+            $('exactBody').innerHTML = '<p class="note">Tayyorlanmoqda...</p>';
+            try {
+                const res = await fetch(API + '/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ x: st.x, y: st.y, size: st.size, color: st.color, font: st.font, sample: normalizeName(sampleName()) }) });
+                if (!res.ok) { let m = 'Xatolik'; try { m = (await res.json()).error || m; } catch (e) {} throw new Error(m); }
+                const blob = await res.blob();
+                if (exactUrl) URL.revokeObjectURL(exactUrl);
+                exactUrl = URL.createObjectURL(blob);
+                $('exactBody').innerHTML = '<img src="' + exactUrl + '" alt="Aniq ko‘rinish">';
+                card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } catch (e) { $('exactBody').innerHTML = '<p class="note" style="color:var(--color-error);">' + esc(e.message) + '</p>'; }
+            finally { btn.disabled = false; }
+        }
+
+        async function submitDesign() {
+            const b = $('submitBtn'); b.disabled = true;
+            try {
+                const ok = await saveNow();
+                if (ok === false) throw new Error('Avval saqlab bo‘lmadi. Qaytadan urinib ko‘ring.');
+                const data = await api('/submit', { method: 'POST' });
+                tpl.status = data.template.status; updateSubmitUi();
+                toast('Adminga yuborildi ✓');
+            } catch (e) { toast(e.message, true); updateSubmitUi(); }
+        }
+
+        async function init() {
+            const me = await loadMe(); if (!me) return;
+            try {
+                cfg = await api('');
+            } catch (e) {
+                const msg = e.status === 403 ? 'Bu sahifa faqat tadbir tashkilotchilari va jamoa a‘zolari uchun.'
+                          : e.status === 404 ? 'Tadbir topilmadi.' : e.message;
+                $('root').innerHTML = '<div class="denied-note"><i class="fas fa-lock" style="font-size:2rem; display:block; margin-bottom:.8rem;"></i>' + esc(msg) +
+                    '<br><br><a href="/events" style="color:var(--color-primary); font-weight:600;">Tadbirlarga qaytish</a></div>';
+                return;
+            }
+            tpl = cfg.template;
+            if (tpl) st = { x: tpl.x, y: tpl.y, size: tpl.size, color: tpl.color, font: tpl.font };
+            else st = Object.assign({}, cfg.defaults);
+            loadFonts();   // in the background; the canvas repaints when they arrive
+            if (tpl) await showEditor(); else renderUpload();
+        }
+        init();
+    </script>
+</body>
+</html>
