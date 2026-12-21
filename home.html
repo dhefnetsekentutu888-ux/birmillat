@@ -16,6 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
 <script src="/interactions.js" defer></script>
 <style>
 body { font-family: 'Inter', sans-serif; }
@@ -23,6 +24,7 @@ body { font-family: 'Inter', sans-serif; }
 .hp-sec { min-width: 0; }
 .hp-below { content-visibility: auto; contain-intrinsic-size: auto 340px; }
 .hp-i { width: 18px; height: 18px; flex: none; }
+.hp-quick { display: none; }
 
 /* ---------- announcement ---------- */
 .hp-announce { display: none; align-items: center; gap: 14px; padding: 16px 18px; border-radius: 20px; background: var(--color-surface); border: 1px solid var(--color-border); }
@@ -184,6 +186,14 @@ body { font-family: 'Inter', sans-serif; }
             </div>
             <a href="/profile" class="hp-btn-light" data-i18n="home.edit_profile">Profilni tahrirlash</a>
         </section>
+
+        <nav class="hp-quick" aria-label="Bo'limlar">
+            <a href="/events"><i class="fas fa-calendar-days"></i><span data-i18n="nav.events">Tadbirlar</span></a>
+            <a href="/communities"><i class="fas fa-people-group"></i><span data-i18n="nav.communities">Jamoalar</span></a>
+            <a href="/volunteer"><i class="fas fa-hand-holding-heart"></i><span data-i18n="nav.volunteer">Volontyorlik</span></a>
+            <a href="/articles"><i class="fas fa-newspaper"></i><span data-i18n="nav.articles">Maqolalar</span></a>
+            <a href="/recommend"><i class="fas fa-wand-magic-sparkles"></i><span data-i18n="nav.recommend">Tavsiyalar</span></a>
+        </nav>
 
         <section class="hp-interests" aria-label="Qiziqishlar">
             <h2 data-i18n="home.your_interests">Sizning qiziqishlaringiz</h2>
@@ -373,6 +383,7 @@ body { font-family: 'Inter', sans-serif; }
         /* ---------- boot: everything is requested in parallel ---------- */
         (async function boot() {
             skeletonPeople();
+            ['articlesGrid', 'eventsGrid', 'communitiesGrid'].forEach((id) => { $(id).innerHTML = '<div class="hp-card hp-skel"><i style="height:16px;width:70%"></i><i style="height:12px;width:95%"></i><i style="height:12px;width:40%"></i></div>'.repeat(2); });
             LANG = (window.BirMillatI18n && window.BirMillatI18n.currentLang()) || 'uz';
             const meP = fetch('/api/me').then((r) => { if (!r.ok) { window.location.href = '/login'; return null; } return r.json(); }).catch(() => null);
             const recsP = jget('/api/recommendations'), postP = jget('/api/home-post'), eventsP = jget('/api/events'), artsP = jget('/api/articles'), commsP = jget('/api/communities');
