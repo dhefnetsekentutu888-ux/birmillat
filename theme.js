@@ -128,7 +128,8 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
             var tabs = document.createElement('nav');
             tabs.className = 'bm-bottomnav';
             tabs.setAttribute('aria-label', 'Asosiy');
-            ['/home', '/search', '/messages', '/communities', '/profile'].forEach(function (href) {
+            var mobileV2 = !!document.querySelector('link[href="/mobile.css"]');
+            (mobileV2 ? ['/home', '/search', '/messages', '/profile'] : ['/home', '/search', '/messages', '/communities', '/profile']).forEach(function (href) {
                 var src = sidebar.querySelector('a[href="' + href + '"]');
                 if (!src) return;
                 var a = document.createElement('a');
@@ -137,6 +138,36 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
                 if (src.classList.contains('active')) { a.className = 'active'; a.setAttribute('aria-current', 'page'); }
                 tabs.appendChild(a);
             });
+            if (mobileV2 && tabs.children.length) {
+                // Centre "+" (Instagram-style): one place to create anything. Opens a bottom sheet.
+                var T = function (k, f) { return window.BirMillatI18n ? window.BirMillatI18n.t(k, null, f) : f; };
+                var wrap = document.createElement('div');
+                wrap.className = 'bm-create-wrap';
+                wrap.innerHTML = '<button type="button" class="bm-create" aria-haspopup="dialog"><i class="fas fa-plus"></i></button>';
+                var root = null;
+                var setOpen = function (open) { if (root) root.classList.toggle('bm-sheet-open', open); };
+                wrap.firstChild.addEventListener('click', function () {
+                    if (!root) {
+                        var items = [
+                            ['/events/create', 'fa-calendar-plus', 'events.new_btn', "Tadbir qo'shish"],
+                            ['/articles/create', 'fa-pen-nib', 'articles.new_btn', 'Maqola yozish'],
+                            ['/volunteer/create', 'fa-hand-holding-heart', 'vol.new_post', "E'lon joylash"],
+                            ['/communities', 'fa-people-group', 'communities.new_btn', 'Jamoa yaratish']
+                        ];
+                        root = document.createElement('div');
+                        root.innerHTML = '<div class="bm-sheet-dim"></div><div class="bm-sheet" role="dialog" aria-modal="true"><div class="bm-sheet-grip"></div><h2></h2>' +
+                            items.map(function (it) { return '<a href="' + it[0] + '"><i class="fas ' + it[1] + '"></i><span></span></a>'; }).join('') + '</div>';
+                        root.querySelector('.bm-sheet-dim').addEventListener('click', function () { setOpen(false); });
+                        document.addEventListener('keydown', function (e) { if (e.key === 'Escape') setOpen(false); });
+                        document.body.appendChild(root);
+                        root._items = items;
+                    }
+                    root.querySelector('h2').textContent = T('communities.create_submit', 'Yaratish');
+                    root.querySelectorAll('a span').forEach(function (sp, i) { sp.textContent = T(root._items[i][2], root._items[i][3]); });
+                    requestAnimationFrame(function () { setOpen(true); });
+                });
+                tabs.insertBefore(wrap, tabs.children[2] || null);
+            }
             if (tabs.children.length) document.body.appendChild(tabs);
         }
         if (closeBtn) closeBtn.addEventListener('click', closeSidebar);
