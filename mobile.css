@@ -94,3 +94,53 @@
   main.hp-page .hp-follow { min-height: 44px; }
   footer { padding-bottom: 12px; }
 }
+
+/* ================= Landing page (index.html), phones ================= */
+@media (max-width: 640px) {
+  body .lp-nav-in { height: 56px; }
+  body .lp-nav .lang-switcher-btn { min-height: 40px; padding: 0 10px; }
+  body .lp-nav .lang-switcher-label, body .lp-nav .lang-chev { display: none; }
+  body .lp-login { min-height: 38px; padding: 0 16px; border: 1.5px solid var(--color-border); }
+
+  /* hero: less dead space, stats as three even columns */
+  body .lp-hero-grid { padding-top: 24px; padding-bottom: 104px; }
+  body .lp-scene { height: 84px; }
+  body .lp-sub { font-size: .97rem; line-height: 1.6; }
+  body .lp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+  body .lp-stat-num { font-size: 1.45rem; }
+  body .lp-feat-row { padding: 10px; gap: 12px; }
+  body .lp-feat-ic { width: 40px; height: 40px; font-size: 1rem; }
+  body .lp-feat-row small { font-size: .8rem; }
+
+  body .lp-sec { padding: 44px 0; }
+  body .lp-head h2 { font-size: 1.45rem; }
+
+  /* long vertical lists become swipe rows (like stories / carousels) */
+  body .lp-steps, body .lp-grid, body .lp-people {
+    display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+    margin: 0 -18px; padding: 2px 18px 8px; scroll-padding-inline: 18px;
+  }
+  body .lp-panel .lp-steps, body .lp-panel .lp-people { margin: 0 -14px; padding-inline: 14px; scroll-padding-inline: 14px; }
+  body .lp-steps::-webkit-scrollbar, body .lp-grid::-webkit-scrollbar, body .lp-people::-webkit-scrollbar { display: none; }
+  body .lp-step { flex: 0 0 80%; scroll-snap-align: start; padding: 20px 18px; }
+  body .lp-grid > .lp-card, body .lp-grid > .lp-skel { flex: 0 0 78%; scroll-snap-align: start; }
+  body .lp-grid > .lp-empty, body .lp-people > .lp-empty { flex: 1 0 100%; }
+  body .lp-card-media { height: 116px; }
+  body .lp-skel { height: 220px; }
+  body .lp-person { flex: 0 0 140px; scroll-snap-align: start; padding: 18px 10px 14px; }
+  body .lp-steps .lp-reveal { opacity: 1 !important; animation: none !important; }   /* off-screen cards must not stay invisible */
+
+  body .lp-cta { padding: 32px 18px; }
+
+  /* sticky sign-up bar: appears once the hero button has scrolled away, hides again at the closing call-to-action */
+  body .lp-dock {
+    display: flex; align-items: center; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 120;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in srgb, var(--color-surface) 92%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+    border-top: 1px solid var(--color-border); transform: translateY(110%); transition: transform .25s ease;
+  }
+  body .lp-dock.show { transform: none; }
+  body .lp-dock .lp-btn { flex: 1; min-height: 46px; padding: 0 16px; font-size: .95rem; }
+  body .lp-dock-login { flex: none; min-height: 46px; padding: 0 18px; display: inline-flex; align-items: center; border-radius: 23px; border: 1.5px solid var(--color-border); color: var(--color-text); font: 600 .95rem 'Inter', sans-serif; text-decoration: none; }
+  body footer { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
+}
