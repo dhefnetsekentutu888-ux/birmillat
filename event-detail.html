@@ -200,6 +200,14 @@ body { font-family: 'Inter', sans-serif; }
     transition: transform .2s cubic-bezier(.34,1.56,.64,1);
 }
 .scan-btn:hover { transform: scale(1.02); }
+.cert-edit-btn {
+    display: flex; align-items: center; justify-content: center; gap: 0.6rem; text-decoration: none;
+    background: transparent; color: var(--color-primary); font-weight: 700; font-size: 0.92rem;
+    padding: 0.85rem; border-radius: var(--radius-btn); margin-bottom: 1.2rem;
+    border: 1.5px solid var(--color-primary);
+    transition: transform .2s cubic-bezier(.34,1.56,.64,1);
+}
+.cert-edit-btn:hover { transform: scale(1.02); }
 
 .danger-zone { border-color: var(--color-error); }
 .danger-row { display: flex; gap: 0.7rem; flex-wrap: wrap; }
@@ -639,6 +647,9 @@ body { font-family: 'Inter', sans-serif; }
             return `
                 <div class="section-card card">
                     ${scanBtn}
+                    <a href="/events/${event.id}/certificate" class="cert-edit-btn btn-zoom">
+                        <i class="fas fa-award"></i> Sertifikat dizayni
+                    </a>
                     <div class="section-title"><i class="fas fa-users"></i> Ro'yxatdan o'tganlar (${attendees.length})</div>
                     <div class="coord-list" style="max-height:280px; overflow-y:auto;">${attendeeRows}</div>
                     ${attendees.some(a => a.answers) ? `
