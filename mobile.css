@@ -55,37 +55,42 @@
   .bm-sheet a i { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: rgba(109, 79, 214, .12); color: var(--color-primary); }
   :root[data-theme="dark"] .bm-sheet a i { color: #CFC2FF; }
 
-  /* ---------- Home ---------- */
-  .hp-page { padding: 10px 12px 28px; gap: 20px; }
-  .hp-hero { padding: 18px 18px; gap: 0; border-radius: var(--bm-r); }
-  .hp-hero h1 { font-size: 1.25rem; }
-  .hp-hero p, .hp-hero .hp-btn-light { display: none; }
+  /* ---------- Home ----------
+     Prefixed with main.hp-page so these rules beat the page's own inline <style>, which loads after this file. */
+  main.hp-page { padding: 10px 12px 28px; gap: 18px; }
+  main.hp-page .hp-hero { padding: 16px 18px; gap: 0; border-radius: var(--bm-r); }
+  main.hp-page .hp-hero h1 { font-size: 1.2rem; }
+  main.hp-page .hp-hero p, main.hp-page .hp-hero .hp-btn-light { display: none; }
 
-  body .hp-quick { display: flex; gap: 14px; overflow-x: auto; margin: -4px -12px; padding: 4px 12px; scrollbar-width: none; scroll-snap-type: x proximity; }
-  .hp-quick::-webkit-scrollbar { display: none; }
-  .hp-quick a { flex: none; width: 72px; display: grid; justify-items: center; gap: 6px; color: var(--color-text); text-decoration: none; font: 600 .72rem/1.2 'Inter', sans-serif; text-align: center; scroll-snap-align: start; }
-  .hp-quick a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hp-quick a i {
-    width: 62px; height: 62px; display: grid; place-items: center; border-radius: 50%; font-size: 1.3rem; color: var(--color-primary);
-    background: var(--color-surface); box-shadow: 0 0 0 2.5px var(--color-surface), 0 0 0 4.5px var(--color-accent);
+  main.hp-page .hp-quick { display: flex; gap: 4px; overflow-x: auto; margin: -2px -12px; padding: 4px 12px 2px; scroll-padding-inline: 12px; scrollbar-width: none; scroll-snap-type: x proximity; }
+  main.hp-page .hp-quick::-webkit-scrollbar { display: none; }
+  main.hp-page .hp-quick a { flex: 1 0 64px; max-width: 86px; display: grid; justify-items: center; gap: 6px; color: var(--color-text); text-decoration: none; font: 600 .7rem/1.2 'Inter', sans-serif; text-align: center; scroll-snap-align: start; }
+  main.hp-page .hp-quick a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  main.hp-page .hp-quick a i {
+    width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; font-size: 1.05rem; color: var(--color-primary);
+    background: var(--color-surface); box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 3.5px var(--color-accent);
   }
-  :root[data-theme="dark"] .hp-quick a i { color: #CFC2FF; }
+  :root[data-theme="dark"] main.hp-page .hp-quick a i { color: #CFC2FF; }
 
-  .hp-interests { flex-wrap: nowrap; overflow-x: auto; padding: 10px 12px; gap: 8px; scrollbar-width: none; border-radius: 16px; }
-  .hp-interests::-webkit-scrollbar { display: none; }
-  .hp-interests h2 { display: none; }
-  .hp-chips { flex-wrap: nowrap; }
-  .hp-chip { white-space: nowrap; }
-  .hp-link { flex: none; }
+  /* interests: label + edit link on one line, tags swipe sideways underneath */
+  main.hp-page .hp-interests { flex-wrap: wrap; padding: 12px 14px; gap: 8px 10px; border-radius: 16px; overflow: hidden; }
+  main.hp-page .hp-interests h2 { display: block; order: 1; flex: 1; margin: 0; font-size: .9rem; }
+  main.hp-page .hp-interests .hp-link { order: 2; margin: 0; min-height: 28px; font-size: .86rem; }
+  main.hp-page .hp-chips { order: 3; flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; margin: 0 -14px; padding: 0 14px; scrollbar-width: none; }
+  main.hp-page .hp-chips::-webkit-scrollbar { display: none; }
+  main.hp-page .hp-chip { flex: none; white-space: nowrap; }
 
-  .hp-head { margin-bottom: 10px; align-items: center; }
-  .hp-head h2 { font-size: 1.05rem; }
-  .hp-head p { display: none; }
-  .hp-people { margin: 0 -12px; padding: 2px 12px 8px; scroll-padding-left: 12px; }
-  .hp-person { flex-basis: min(74%, 268px); }
-  .hp-card, .hp-person, .hp-announce { border-radius: var(--bm-r); }
-  .hp-card { padding: 14px 16px; }
-  .hp-card:active, .hp-person:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
-  .hp-follow, .hp-btn-light { min-height: 46px; }
+  /* section headings keep their explanation line, just smaller */
+  main.hp-page .hp-head { margin-bottom: 10px; align-items: center; }
+  main.hp-page .hp-head h2 { font-size: 1.05rem; }
+  main.hp-page .hp-head p { display: block; margin-top: 1px; font-size: .8rem; line-height: 1.35; }
+  main.hp-page .hp-head .hp-link { min-height: 32px; font-size: .86rem; }
+
+  main.hp-page .hp-people { margin: 0 -12px; padding: 2px 12px 8px; scroll-padding-left: 12px; }
+  main.hp-page .hp-person { flex-basis: min(74%, 268px); }
+  main.hp-page .hp-card, main.hp-page .hp-person, main.hp-page .hp-announce { border-radius: var(--bm-r); }
+  main.hp-page .hp-card { padding: 14px 16px; }
+  main.hp-page .hp-card:active, main.hp-page .hp-person:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
+  main.hp-page .hp-follow { min-height: 44px; }
   footer { padding-bottom: 12px; }
 }
