@@ -15,6 +15,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
 <script src="/interactions.js" defer></script>
 <style>
 .bd-wrap { max-width: 1080px; margin: 0 auto; padding: 6.2rem 1rem 4.5rem; position: relative; }
@@ -427,5 +428,36 @@
             } catch (e) { console.error(e); notFound(); }
         })();
     </script>
+<script>
+/* Phones: keep "Yozish" (message this person) reachable. A bar above the tab bar shows while the real button is off-screen. */
+(function () {
+  var root = document.getElementById('bdRoot'); if (!root) return;
+  var mq = window.matchMedia('(max-width: 860px)');
+  var dock = document.createElement('div'); dock.className = 'ev-dock'; dock.hidden = true;
+  dock.innerHTML = '<button type="button" class="bd-write"></button>';
+  document.body.appendChild(dock);
+  var btn = dock.firstChild, src = null, io = null, inView = true;
+  function show() { dock.hidden = !(mq.matches && src && !inView && src.offsetParent !== null); }
+  function copy() { btn.innerHTML = src.innerHTML; }
+  btn.addEventListener('click', function () { if (src) src.click(); });
+  function sync() {
+    var b = root.querySelector('.bd-write');
+    if (b === src) { if (src) copy(); show(); return; }
+    if (io) { io.disconnect(); io = null; }
+    src = b; inView = true;
+    if (src) {
+      copy();
+      if ('IntersectionObserver' in window) {
+        io = new IntersectionObserver(function (e) { inView = e[0].isIntersecting; show(); });
+        io.observe(src);
+      }
+    }
+    show();
+  }
+  new MutationObserver(sync).observe(root, { childList: true, subtree: true });
+  if (mq.addEventListener) mq.addEventListener('change', show);
+  sync();
+})();
+</script>
 </body>
 </html>
