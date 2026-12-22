@@ -234,3 +234,35 @@
   body .rsvp-modal input, body .rsvp-modal textarea, body .rsvp-modal select { font-size: 16px; }
   body .rsvp-modal-close { width: 44px; height: 44px; top: .4rem; right: .5rem; }
 }
+
+/* ================= Check-in: scanner (event-scan.html) and ticket page (checkin.html), phones ================= */
+@keyframes bm-rise { from { transform: translateY(100%); } to { transform: none; } }
+@media (max-width: 860px) {
+  /* organizers at the door: no tab bar to tap by accident, result is impossible to miss */
+  body:has(.scan-shell) .bm-bottomnav { display: none !important; }
+  body:has(.scan-shell) { padding-bottom: 0; }
+  body .scan-shell { padding: .9rem .9rem 2rem; }
+  body .scan-head { margin-bottom: .9rem; }
+  body .scan-head h1 { font-size: 1.2rem; }
+  body .reader-card { padding: .6rem; margin-bottom: .8rem; }
+  body .scan-result.show {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 250; margin: 0; border-radius: 26px 26px 0 0;
+    padding: 1.5rem 1.3rem calc(1.4rem + env(safe-area-inset-bottom, 0px)); box-shadow: 0 -14px 40px rgba(20, 12, 40, .45); animation: bm-rise .22s ease-out;
+  }
+  body .scan-result.ok   { background: linear-gradient(var(--color-success-bg), var(--color-success-bg)), var(--color-surface); }
+  body .scan-result.warn { background: linear-gradient(var(--color-warning-bg), var(--color-warning-bg)), var(--color-surface); }
+  body .scan-result.err  { background: linear-gradient(var(--color-error-bg), var(--color-error-bg)), var(--color-surface); }
+  body .scan-result-icon { font-size: 3.4rem; }
+  body .scan-result-name { font-size: 1.5rem; }
+  body .scan-result-sub { font-size: 1rem; color: var(--color-text); }
+  body .scan-again-btn { width: 100%; min-height: 54px; margin-top: 1.2rem; font-size: 1.02rem; }
+  body .manual-entry input { font-size: 16px; min-height: 46px; }
+  body .manual-entry button { min-height: 46px; }
+
+  body .pass-shell { padding: 1.2rem .9rem 2rem; }
+  body .pass-card { padding: 1.6rem 1.2rem; }
+  body .pass-icon { width: 76px; height: 76px; border-radius: 22px; font-size: 2rem; }
+  body .pass-card h1 { font-size: 1.5rem; }
+  body .pass-attendee .name { font-size: 1.15rem; }
+  body .pass-confirm-btn { min-height: 54px; font-size: 1.05rem; }
+}
