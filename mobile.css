@@ -191,3 +191,46 @@
   }
   body .action-row:has(#saveBtn) .btn { flex: 1; min-height: 46px; }
 }
+
+/* ================= Events list (events.html) and event page (event-detail.html), phones ================= */
+@media (max-width: 560px) {
+  /* events list: compact header, one segmented control, filters as swipe rows instead of five stacked blocks */
+  body .ev-hero { padding: 1.3rem 1.1rem 1.9rem; }
+  body .ev-hero h1 { font-size: 1.5rem; margin-bottom: .25rem; }
+  body .ev-hero p { font-size: .85rem; line-height: 1.45; }
+  body .ev-new-btn { display: none; }                      /* creating is now the "+" in the bottom bar */
+  body .ev-tabs { display: flex; width: 100%; box-sizing: border-box; }
+  body .ev-tab { flex: 1; justify-content: center; padding: .62rem .3rem; font-size: .82rem; text-align: center; }
+  body .ev-tab i { display: none; }
+  body .filter-bar { flex-wrap: nowrap; overflow-x: auto; margin: 1rem -1.1rem; padding: 0 1.1rem; scrollbar-width: none; }
+  body .filter-bar::-webkit-scrollbar, body .ev-quick::-webkit-scrollbar { display: none; }
+  body .filter-chip { flex: none; white-space: nowrap; min-height: 38px; }
+  body .ev-toolbar { margin: -.2rem 0 .7rem; gap: .6rem; }
+  body .ev-search input { font-size: 16px; border-radius: 22px; padding-top: .8rem; padding-bottom: .8rem; }   /* 16px stops iOS zooming in */
+  body .ev-quick { flex-direction: row; flex-wrap: nowrap; align-items: center; overflow-x: auto; margin: 0 -1.1rem; padding: 0 1.1rem; gap: .5rem 1.1rem; scrollbar-width: none; }
+  body .ev-quick-group { flex: none; flex-wrap: nowrap; }
+  body .ev-quick-label { flex: none; }
+  body .ev-count { margin-bottom: .6rem; }
+  body .date-card:hover { transform: none; box-shadow: none; }
+  body .date-card:active, body .gallery-card:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
+  body .date-card-arrow { display: none; }
+  body .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; }
+  body .gallery-card:hover { transform: none; }
+  body .gallery-body { padding: .7rem .75rem .8rem; }
+  body .gallery-body h3 { font-size: .88rem; }
+}
+@media (max-width: 860px) {
+  /* event page: room for the sticky button, join pop-ups become bottom sheets */
+  body .detail-shell { padding-bottom: 6rem; }
+  body .ev-dock:not([hidden]) {
+    display: block; position: fixed; left: 0; right: 0; z-index: 180;
+    bottom: calc(var(--bm-bottom-h) + env(safe-area-inset-bottom, 0px));
+    padding: 10px 14px; border-top: 1px solid var(--color-border);
+    background: color-mix(in srgb, var(--color-surface) 93%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  }
+  body .ev-dock .rsvp-btn { width: 100%; margin: 0; min-height: 48px; }
+  body .rsvp-modal { align-items: flex-end; padding: 0; }
+  body .rsvp-modal-card { max-width: none; max-height: 92dvh; overflow-y: auto; border-radius: 24px 24px 0 0; padding-bottom: calc(1.8rem + env(safe-area-inset-bottom, 0px)); }
+  body .rsvp-modal input, body .rsvp-modal textarea, body .rsvp-modal select { font-size: 16px; }
+  body .rsvp-modal-close { width: 44px; height: 44px; top: .4rem; right: .5rem; }
+}
