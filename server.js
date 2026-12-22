@@ -9838,8 +9838,19 @@ app.use((req, res) => {
 });
 
 // ---------- Start server ----------
-initDb()
+// The port only opens after the database is initialised. If Turso is unreachable, initDb() can wait forever and
+// Render just sees silence until its 15-minute deploy timeout. So: log the phase, and fail fast with a clear message.
+console.log('Initializing database...');
+const DB_INIT_TIMEOUT_MS = 120000;
+Promise.race([
+    initDb(),
+    new Promise((_, reject) => {
+        const t = setTimeout(() => reject(new Error('initDb did not finish within ' + (DB_INIT_TIMEOUT_MS / 1000) + 's - Turso unreachable, paused or very slow')), DB_INIT_TIMEOUT_MS);
+        if (t.unref) t.unref();
+    })
+])
     .then(() => {
+        console.log('Database ready');
         httpServer.listen(PORT, () => {
             console.log(`Server running on http://localhost:${PORT}`);
             startMaintenanceJobs();
