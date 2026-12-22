@@ -228,7 +228,7 @@
     padding: 10px 14px; border-top: 1px solid var(--color-border);
     background: color-mix(in srgb, var(--color-surface) 93%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   }
-  body .ev-dock .rsvp-btn { width: 100%; margin: 0; min-height: 48px; }
+  body .ev-dock .rsvp-btn, body .ev-dock .hand-btn { width: 100%; margin: 0; min-height: 48px; justify-content: center; }
   body .rsvp-modal { align-items: flex-end; padding: 0; }
   body .rsvp-modal-card { max-width: none; max-height: 92dvh; overflow-y: auto; border-radius: 24px 24px 0 0; padding-bottom: calc(1.8rem + env(safe-area-inset-bottom, 0px)); }
   body .rsvp-modal input, body .rsvp-modal textarea, body .rsvp-modal select { font-size: 16px; }
@@ -361,4 +361,28 @@
   body .report-modal { align-items: flex-end; padding: 0; z-index: 400; }
   body .report-modal-card { max-width: none; border-radius: 24px 24px 0 0; padding: 1.4rem 1.2rem calc(1.4rem + env(safe-area-inset-bottom, 0px)); }
   body .report-modal-card textarea { font-size: 16px; }
+}
+
+/* ================= Volunteer board (volunteer.html) and listing page (volunteer-detail.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(#volGrid) .vol-hero { padding: 1.4rem 1.1rem 2.3rem; }
+  body:has(#volGrid) .vol-hero h1 { font-size: 1.4rem; }
+  body:has(#volGrid) .vol-hero p { font-size: .85rem; line-height: 1.45; }
+  body:has(#volGrid) #newVolBtn { display: none; }                          /* posting is the "+" in the bottom bar */
+  body:has(#volGrid) .filter-panel { margin-top: -1.3rem; padding: .8rem; gap: .6rem; }
+  body:has(#volGrid) .mode-filter { display: flex; }
+  body:has(#volGrid) .mode-filter button { flex: 1; justify-content: center; padding: .6rem .3rem; }
+  body:has(#volGrid) .vol-select { width: 100%; min-height: 44px; font-size: 16px; }
+  body:has(#volGrid) .search-wrap input { min-height: 44px; font-size: 16px; }   /* 16px: no iOS zoom */
+  body:has(#volGrid) .vol-grid { grid-template-columns: minmax(0, 1fr); gap: .7rem; margin-top: 1.1rem; }
+  body:has(#volGrid) .vol-card { padding: 1.1rem; border-radius: 18px; }
+  body:has(#volGrid) .vol-card:hover { transform: none; box-shadow: none; }
+  body:has(#volGrid) .vol-card:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
+
+  body:has(.vol-hero-card) .detail-shell { padding-bottom: 6rem; }
+  body:has(.vol-hero-card) .section-card { padding: 1.2rem; }
+  body:has(.vol-hero-card) .hand-btn { width: 100%; min-height: 52px; justify-content: center; }
+  body:has(.vol-hero-card) .hand-form textarea { font-size: 16px; }
+  body:has(.vol-hero-card) .hand-form-actions .btn { min-height: 46px; }
+  body:has(.vol-hero-card) .danger-btn { min-height: 46px; }
 }
