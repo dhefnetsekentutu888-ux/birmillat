@@ -228,7 +228,8 @@
     padding: 10px 14px; border-top: 1px solid var(--color-border);
     background: color-mix(in srgb, var(--color-surface) 93%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   }
-  body .ev-dock .rsvp-btn, body .ev-dock .hand-btn { width: 100%; margin: 0; min-height: 48px; justify-content: center; }
+  body .ev-dock .rsvp-btn, body .ev-dock .hand-btn, body .ev-dock .bd-write { width: 100%; margin: 0; min-height: 48px; justify-content: center; }
+  body .ev-dock .bd-write { border: 0; cursor: pointer; }
   body .rsvp-modal { align-items: flex-end; padding: 0; }
   body .rsvp-modal-card { max-width: none; max-height: 92dvh; overflow-y: auto; border-radius: 24px 24px 0 0; padding-bottom: calc(1.8rem + env(safe-area-inset-bottom, 0px)); }
   body .rsvp-modal input, body .rsvp-modal textarea, body .rsvp-modal select { font-size: 16px; }
@@ -385,4 +386,25 @@
   body:has(.vol-hero-card) .hand-form textarea { font-size: 16px; }
   body:has(.vol-hero-card) .hand-form-actions .btn { min-height: 46px; }
   body:has(.vol-hero-card) .danger-btn { min-height: 46px; }
+}
+
+/* ================= BirMillaters (birmillaters.html) and a person's page (birmillater-detail.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(#bmGrid) .bm-hero { padding: 2.4rem 1.2rem 1.7rem; }
+  body:has(#bmGrid) .bm-hero p { font-size: .95rem; }
+  body:has(#bmGrid) .bm-wrap { padding: 0 1rem 3rem; }
+  body:has(#bmGrid) .bm-search { max-width: none; margin-bottom: 1.2rem; }
+  body:has(#bmGrid) .bm-search input { min-height: 48px; border-radius: 24px; font-size: 16px; }   /* 16px: no iOS zoom */
+  body:has(#bmGrid) .bm-photo { border-radius: 22px; }
+  body:has(#bmGrid) .bm-name-tag { left: .8rem; right: .8rem; bottom: .7rem; font-size: .92rem; }
+  body:has(#bmGrid) .bm-info { padding: .7rem .2rem 0; }
+  body:has(#bmGrid) .bm-title { font-size: .9rem; }
+  body:has(#bmGrid) .bm-region { font-size: .76rem; }
+  body:has(#bmGrid) .bm-go { display: none; }
+  body:has(#bmGrid) .bm-card:active { transform: scale(.97); }
+  body:has(#bmGrid) .bm-join { flex-direction: column; align-items: stretch; padding: 1.3rem 1.2rem; }
+  body:has(#bmGrid) .bm-join a { display: flex; justify-content: center; align-items: center; gap: .5rem; min-height: 48px; }
+}
+@media (max-width: 860px) {
+  body:has(#bdRoot) #bdRoot { padding-bottom: 5.5rem; }                            /* room for the sticky "Yozish" bar */
 }
