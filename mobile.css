@@ -266,3 +266,32 @@
   body .pass-attendee .name { font-size: 1.15rem; }
   body .pass-confirm-btn { min-height: 54px; font-size: 1.05rem; }
 }
+
+/* ================= Search (search.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(#usersGrid) .page-container { padding: 1rem 1rem 2rem; }
+  body:has(#usersGrid) .page-head { margin-bottom: .9rem; }
+  body:has(#usersGrid) .page-head h1 { font-size: 1.3rem; }
+  body:has(#usersGrid) .page-head p { font-size: .85rem; }
+  body:has(#usersGrid) .search-bar { position: relative; margin-bottom: .9rem; }
+  body:has(#usersGrid) .search-bar input { height: 50px; padding: 0 56px 0 1.2rem; border-radius: 25px; font-size: 16px; }   /* 16px: no iOS zoom */
+  body:has(#usersGrid) .search-bar button { position: absolute; right: 5px; top: 5px; width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 50%; }
+  body:has(#usersGrid) .search-bar button span { display: none; }
+  body:has(#usersGrid) .filter-bar { flex-wrap: nowrap; overflow-x: auto; margin: 0 -1rem 1rem; padding: 0 1rem; scrollbar-width: none; }
+  body:has(#usersGrid) .filter-bar::-webkit-scrollbar { display: none; }
+  body:has(#usersGrid) .filter-chip { flex: none; white-space: nowrap; min-height: 38px; }
+  body:has(#usersGrid) .results-meta { margin-bottom: .7rem; font-size: .82rem; }
+
+  /* results: a list of people, like a "suggested accounts" screen */
+  body:has(#usersGrid) .users-grid { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+  body:has(#usersGrid) .user-card { padding: .85rem .95rem; border-radius: 18px; }
+  body:has(#usersGrid) .user-card:hover { transform: none; box-shadow: none; }
+  body:has(#usersGrid) .user-card:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
+  body:has(#usersGrid) .card-top { gap: .85rem; margin-bottom: .55rem; }
+  body:has(#usersGrid) .avatar { width: 52px; height: 52px; }
+  body:has(#usersGrid) .user-info { min-width: 0; }
+  body:has(#usersGrid) .user-info h3 { font-size: 1.02rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body:has(#usersGrid) .user-info .username { font-size: .82rem; }
+  body:has(#usersGrid) .common-interests { flex-wrap: nowrap; overflow: hidden; margin: 0; }
+  body:has(#usersGrid) .interest-badge { flex: none; white-space: nowrap; }
+}
