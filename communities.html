@@ -16,6 +16,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
 <script src="/interactions.js" defer></script>
 <style>
 body { font-family: 'Inter', sans-serif; }
@@ -298,5 +299,12 @@ body { font-family: 'Inter', sans-serif; }
             loadCommunities();
         })();
     </script>
+<script>
+/* "+" sheet -> "Jamoa yaratish" lands here with ?new=1: open the create form straight away */
+if (/[?&]new=1\b/.test(location.search)) window.addEventListener('load', function () {
+    var b = document.getElementById('createBtn'); if (b) b.click();
+    if (history.replaceState) history.replaceState(null, '', location.pathname);
+});
+</script>
 </body>
 </html>
