@@ -326,3 +326,12 @@
 @media (max-width: 860px) {
   body .follow-list-modal, body .ach-modal, body .rsvp-modal { z-index: 400; }
 }
+
+/* ================= Recommend (recommend.html), phones =================
+   Already phone-first (swipe chips, single column); this adds touch feedback and shell consistency. */
+@media (max-width: 860px) {
+  body .rc-card:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); border-color: var(--color-primary); }
+  body .rc-chip:active { transform: scale(.95); }
+  body .rc-head h1 { font-size: 1.45rem; }
+  body .rc-head p { font-size: .88rem; line-height: 1.45; }
+}
