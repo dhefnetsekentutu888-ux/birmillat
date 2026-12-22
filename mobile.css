@@ -335,3 +335,30 @@
   body .rc-head h1 { font-size: 1.45rem; }
   body .rc-head p { font-size: .88rem; line-height: 1.45; }
 }
+
+/* ================= Articles list (articles.html) and reading page (article-detail.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(#articlesList) .ar-head { margin-bottom: 1.2rem; }
+  body:has(#articlesList) #newArticleBtn { display: none; }                      /* writing is the "+" in the bottom bar */
+  body:has(#articlesList) .ar-list { gap: .7rem; }
+  body:has(#articlesList) .ar-card { padding: 1rem 1.1rem; border-radius: 18px; }
+  body:has(#articlesList) .ar-card:hover { transform: none; box-shadow: none; }
+  body:has(#articlesList) .ar-card:hover::before { transform: scaleY(0); }
+  body:has(#articlesList) .ar-card:active { background: color-mix(in srgb, var(--color-primary) 6%, var(--color-surface)); }
+  body:has(#articlesList) .ar-card h3 { font-size: 1.05rem; }
+  body:has(#articlesList) .ar-excerpt { -webkit-line-clamp: 2; margin-bottom: .7rem; }
+
+  /* reading page: comfortable text, like/report bar stays reachable above the tab bar */
+  body:has(.article-body) .detail-card h1 { font-size: 1.55rem; margin-bottom: 1.1rem; }
+  body:has(.article-body) .author-card { margin-bottom: 1.4rem; }
+  body:has(.article-body) .article-body { font-size: 1.02rem; line-height: 1.8; margin-bottom: 1.4rem; }
+  body:has(.article-body) .article-body::first-letter { font-size: 3em; }
+  body:has(.article-body) .detail-card .action-bar {
+    position: sticky; z-index: 30; bottom: calc(var(--bm-bottom-h) + env(safe-area-inset-bottom, 0px));
+    margin: 0 -1.1rem; padding: .7rem 1.1rem; border-top: 1px solid var(--color-border);
+    background: color-mix(in srgb, var(--color-bg) 92%, transparent); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  }
+  body .report-modal { align-items: flex-end; padding: 0; z-index: 400; }
+  body .report-modal-card { max-width: none; border-radius: 24px 24px 0 0; padding: 1.4rem 1.2rem calc(1.4rem + env(safe-area-inset-bottom, 0px)); }
+  body .report-modal-card textarea { font-size: 16px; }
+}
