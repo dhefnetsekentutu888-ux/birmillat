@@ -152,7 +152,7 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
                             ['/events/create', 'fa-calendar-plus', 'events.new_btn', "Tadbir qo'shish"],
                             ['/articles/create', 'fa-pen-nib', 'articles.new_btn', 'Maqola yozish'],
                             ['/volunteer/create', 'fa-hand-holding-heart', 'vol.new_post', "E'lon joylash"],
-                            ['/communities', 'fa-people-group', 'communities.new_btn', 'Jamoa yaratish']
+                            ['/communities?new=1', 'fa-people-group', 'communities.new_btn', 'Jamoa yaratish']
                         ];
                         root = document.createElement('div');
                         root.innerHTML = '<div class="bm-sheet-dim"></div><div class="bm-sheet" role="dialog" aria-modal="true"><div class="bm-sheet-grip"></div><h2></h2>' +
