@@ -156,3 +156,12 @@
   html.mx .mx-row:active { background: var(--mx-active); }
   html.mx .mx-folder:active { background: var(--mx-active); }
 }
+
+/* ================= Community chat (community-chat.html), phones =================
+   Shares the Messages block above (html.mx rules). Extras for the members bottom sheet. */
+@media (max-width: 860px) {
+  html.mx .gc-sheet::before { content: ''; display: block; width: 38px; height: 4px; margin: 8px auto 0; border-radius: 4px; background: var(--color-border); }
+  html.mx .gc-sheet-head { padding-top: 8px; }
+  html.mx .gc-member:active { background: var(--mx-active); }
+  html.mx .gc-act { width: 44px; height: 44px; }
+}
