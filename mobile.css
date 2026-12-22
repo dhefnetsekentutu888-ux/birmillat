@@ -144,3 +144,15 @@
   body .lp-dock-login { flex: none; min-height: 46px; padding: 0 18px; display: inline-flex; align-items: center; border-radius: 23px; border: 1.5px solid var(--color-border); color: var(--color-text); font: 600 .95rem 'Inter', sans-serif; text-decoration: none; }
   body footer { padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ================= Messages (messages.html), phones =================
+   The messenger already runs one pane at a time with a keyboard-aware height; this only aligns it with the shared shell. */
+@media (max-width: 860px) {
+  html.mx body:has(.nav-links) { padding-bottom: calc(var(--bm-bottom-h) + env(safe-area-inset-bottom, 0px)); }   /* no extra gap above the tab bar */
+  html.mx body.mx-in-chat:has(.nav-links) { padding-bottom: 0; }                                                  /* open chat keeps the whole screen */
+  html.mx .mx-list-head { padding-top: 10px; }
+  html.mx .mx-list-head h1 { font-size: 1.5rem; }
+  html.mx .mx-row { margin: 0 6px; min-height: 76px; }
+  html.mx .mx-row:active { background: var(--mx-active); }
+  html.mx .mx-folder:active { background: var(--mx-active); }
+}
