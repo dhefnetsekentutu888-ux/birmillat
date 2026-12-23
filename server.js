@@ -3065,6 +3065,7 @@ const SOCIAL_CSS = `
         .social-btn:hover { border-color: var(--color-primary); box-shadow: 0 6px 18px rgba(45, 27, 105, .12); transform: translateY(-1px); }
         .social-btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
         .social-btn svg { width: 20px; height: 20px; flex: none; }
+        .auth-card a.social-btn { color: var(--color-text); }
         .social-note { font-size: 0.76rem; color: var(--color-text-muted); line-height: 1.5; margin: 0.8rem 0 0; }
         .social-note a { color: var(--color-accent); font-weight: 600; }
         .auth-choices { display: grid; gap: 0.7rem; }
