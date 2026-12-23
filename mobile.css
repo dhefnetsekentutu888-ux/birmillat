@@ -449,3 +449,31 @@
   /* article composer: publish bar clears the iPhone home indicator */
   body .publish-bar { padding-bottom: calc(.9rem + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* ================= Contact (contact.html) and Support (support.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(.contact-shell) .contact-shell { margin: 1.2rem auto; padding: 0 1rem 2rem; }
+  body:has(.contact-shell) .contact-grid { border-radius: 22px; }
+  /* the tall purple panel becomes a compact header: title, explanation, then the links as pills */
+  body:has(.contact-shell) .contact-info { display: flex; flex-wrap: wrap; gap: .6rem; padding: 1.4rem 1.2rem; }
+  body:has(.contact-shell) .contact-info h1, body:has(.contact-shell) .contact-info p { flex: 1 1 100%; margin-bottom: .2rem; }
+  body:has(.contact-shell) .contact-info p { font-size: .85rem; margin-bottom: .6rem; }
+  body:has(.contact-shell) .contact-info-row { margin: 0; padding: .3rem .8rem .3rem .35rem; border-radius: 999px; background: rgba(255, 255, 255, .12); }
+  body:has(.contact-shell) .contact-form-panel { padding: 1.4rem 1.2rem; }
+  body:has(.contact-shell) .form-field input, body:has(.contact-shell) .form-field textarea { font-size: 16px; min-height: 48px; }          /* 16px: no iOS zoom */
+  body:has(.contact-shell) .form-field textarea { min-height: 130px; }
+  body:has(.contact-shell) .gradient-submit { min-height: 52px; }
+
+  body:has(.support-shell) .support-shell { margin: 1.2rem auto; padding: 0 1rem 2rem; }
+  body:has(.support-shell) .support-card { padding: 1.5rem 1.2rem; border-radius: 22px; }
+  body:has(.support-shell) .replies-list { max-height: 40vh; }
+  body:has(.support-shell) .reply-bubble { max-width: 92%; }
+  body:has(.support-shell) .form-field input:not([type="file"]), body:has(.support-shell) .form-field textarea { font-size: 16px; min-height: 48px; }
+  body:has(.support-shell) .form-field textarea { min-height: 120px; }
+  body:has(.support-shell) .form-field input[type="file"] { min-height: 48px; padding: .5rem; font-size: .9rem; }
+  body:has(.support-shell) .form-field input[type="file"]::file-selector-button {
+    margin-right: .8rem; border: 0; border-radius: 999px; padding: .55rem 1rem; cursor: pointer;
+    background: var(--color-accent); color: var(--color-on-accent); font: 600 .85rem 'Inter', sans-serif;
+  }
+  body:has(.support-shell) .gradient-submit { min-height: 52px; }
+}
