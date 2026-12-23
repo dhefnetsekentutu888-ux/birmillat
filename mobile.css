@@ -496,3 +496,35 @@
   body:has(.v-shell) .v-row button { width: 100%; min-height: 52px; }
   body:has(.v-shell) .v-badge { padding: 1.1rem; font-size: 1.1rem; }
 }
+
+/* ================= About (about.html) and Privacy policy (privacy-policy.html), phones ================= */
+@media (max-width: 560px) {
+  body:has(.about-hero) .about-hero h1 { font-size: 1.9rem; }
+  body:has(.about-hero) .about-hero p { font-size: .97rem; }
+  body:has(.about-hero) .about-section { margin-bottom: 2.4rem; }
+  body:has(.about-hero) .about-section h2 { font-size: 1.4rem; }
+  body:has(.about-hero) .about-hero-btn, body:has(.about-hero) .bm-feature-btn, body:has(.about-hero) .about-cta-btn { display: flex; justify-content: center; width: 100%; box-sizing: border-box; min-height: 52px; }
+
+  /* feature cards and channel cards become compact rows: icon left, text right */
+  body:has(.about-hero) .feature-grid { gap: .7rem; }
+  body:has(.about-hero) .feature-card { display: grid; grid-template-columns: 46px minmax(0, 1fr); column-gap: .9rem; align-items: center; padding: 1rem; }
+  body:has(.about-hero) .feature-icon { grid-row: 1 / span 2; margin: 0; }
+  body:has(.about-hero) .feature-card h3 { margin: 0 0 .15rem; }
+  body:has(.about-hero) .feature-card:hover, body:has(.about-hero) .channel-card:hover { transform: none; box-shadow: none; }
+  body:has(.about-hero) .channel-row { gap: .7rem; }
+  body:has(.about-hero) .channel-card { flex: 1 1 100%; min-width: 0; max-width: none; display: grid; grid-template-columns: 44px minmax(0, 1fr); column-gap: .9rem; align-items: center; text-align: left; padding: 1rem; }
+  body:has(.about-hero) .channel-icon { grid-row: 1 / span 2; margin: 0; }
+
+  body:has(.about-hero) .founder-avatar { width: 72px; height: 72px; font-size: 1.5rem; }
+  body:has(.about-hero) .guide-item summary { min-height: 52px; padding: .9rem 1rem; }
+  body:has(.about-hero) .guide-item .guide-body { padding: 0 1rem 1rem; }
+  body:has(.about-hero) .nw-actions { flex-direction: column; }
+  body:has(.about-hero) .nw-btn { justify-content: center; min-height: 50px; }
+
+  body:has(.policy-shell) .policy-shell { margin: 1.2rem auto; padding: 0 1rem 2rem; }
+  body:has(.policy-shell) .policy-card { padding: 1.5rem 1.15rem; border-radius: 22px; }
+  body:has(.policy-shell) .policy-card h1 { font-size: 1.4rem; }
+  body:has(.policy-shell) .policy-card h2 { margin-top: 1.8rem; font-size: 1.02rem; }
+  body:has(.policy-shell) .policy-contact { padding: 1.1rem; }
+  body:has(.policy-shell) .cookie-settings-btn { width: 100%; min-height: 48px; }
+}
