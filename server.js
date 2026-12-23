@@ -4829,7 +4829,7 @@ app.get('/sitemap.xml', async (req, res) => {
         });
 
         const staticPages = [
-            '', 'about', 'founders.html', 'events', 'volunteer', 'birmillaters', 'articles',
+            '', 'about', 'events', 'volunteer', 'birmillaters', 'articles',
             'contact', 'support', 'privacy'
         ];
         const [events, opportunities, articles, birmillaters] = await Promise.all([
@@ -4945,6 +4945,9 @@ app.get('/articles/create', (req, res) => {
 app.get('/articles/:id', (req, res) => {
     res.sendFile(path.join(__dirname, 'article-detail.html'));
 });
+
+// The standalone founders page was folded into /about; keep old links and search results working.
+app.get('/founders.html', (req, res) => res.redirect(301, '/about'));
 
 app.get('/profile', (req, res) => {
     if (!req.session.userId) return res.redirect('/login');
