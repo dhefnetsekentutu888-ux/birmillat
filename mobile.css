@@ -408,3 +408,18 @@
 @media (max-width: 860px) {
   body:has(#bdRoot) #bdRoot { padding-bottom: 5.5rem; }                            /* room for the sticky "Yozish" bar */
 }
+
+/* ================= Login / register / verify / forgot / reset (built in server.js), phones ================= */
+@media (max-width: 560px) {
+  body.auth-shell { align-items: flex-start; min-height: 100dvh; padding: calc(1rem + env(safe-area-inset-top, 0px)) 1rem calc(1.5rem + env(safe-area-inset-bottom, 0px)); }
+  body.auth-shell .auth-card { width: 100%; max-width: 440px; margin: 0 auto; padding: 1.8rem 1.25rem; border-radius: 24px; box-shadow: none; }   /* fixed 360px used to overflow small phones */
+  body.auth-shell .auth-card h2 { font-size: 1.4rem; margin-bottom: 1rem; }
+  body.auth-shell .auth-card input { font-size: 16px; min-height: 50px; padding: .75rem 1rem; }                                            /* 16px: no iOS zoom */
+  body.auth-shell .auth-card button[type="submit"], body.auth-shell .auth-card .auth-submit-btn { min-height: 52px; font-size: 1.02rem; }
+  body.auth-shell .auth-card .mode-btn { min-height: 46px; }
+  body.auth-shell .auth-card .pw-toggle { top: .6rem; right: .3rem; width: 2.6rem !important; height: 2.6rem; }
+  body.auth-shell .social-btn { min-height: 50px; }
+  body.auth-shell .social-btn.primary { min-height: 54px; }
+  body.auth-shell .tg-code { font-size: 2.6rem; }
+  body.auth-shell .auth-card a { padding: .3rem 0; display: inline-block; }
+}
