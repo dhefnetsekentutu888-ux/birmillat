@@ -514,6 +514,22 @@ async function initDb() {
     await db.execute(`CREATE INDEX IF NOT EXISTS idx_pending_username ON pending_registrations (username)`);
     try { await db.execute(`ALTER TABLE pending_registrations ADD COLUMN method TEXT NOT NULL DEFAULT 'email'`); } catch (e) {}
 
+    // "Telegram orqali kirish": one row per login attempt started on the website (see the Telegram login section).
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS telegram_login_requests (
+            id TEXT PRIMARY KEY,
+            token_hash TEXT NOT NULL UNIQUE,
+            code INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            chat_id TEXT,
+            user_id INTEGER,
+            device TEXT,
+            next_path TEXT,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )
+    `);
+
     // Community events — submitted by users, require approval before going public
     await db.execute(`
         CREATE TABLE IF NOT EXISTS events (
@@ -2961,6 +2977,84 @@ const AUTH_LOGO_SVG = `<svg width="140" height="40" viewBox="0 0 320 90" xmlns="
 const AUTH_LOGO_CSS = `.auth-logo .lg-s { stroke: var(--color-primary); } .auth-logo .lg-t { fill: var(--color-primary); }`;
 
 // The two buttons shown on the login and register pages (empty until a provider is configured).
+const TELEGRAM_ICON = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>`;
+const EMAIL_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>`;
+
+// The sign-in / sign-up "choose how" block: Google first, then Telegram, Apple, and a button that reveals the email form.
+function authChoicesHtml(next, isRegister) {
+    const q = next && next !== '/home' ? `?next=${encodeURIComponent(next)}` : '';
+    const emailLabel = isRegister ? 'Email yoki telefon orqali' : 'Email yoki parol bilan kirish';
+    return `<div class="auth-choices">
+            ${GOOGLE_ENABLED ? `<a class="social-btn primary" href="/auth/google${q}">${GOOGLE_ICON}<span>Google bilan davom etish</span></a>` : ''}
+            ${TELEGRAM_BOT_TOKEN ? `<button type="button" class="social-btn tg" id="tgLoginBtn" data-next="${htmlEsc(next || '/home')}">${TELEGRAM_ICON}<span>Telegram orqali davom etish</span></button>` : ''}
+            ${APPLE_ENABLED ? `<a class="social-btn" href="/auth/apple${q}">${APPLE_ICON}<span>Apple bilan davom etish</span></a>` : ''}
+            <button type="button" class="social-btn ghost" id="emailToggle" aria-expanded="false">${EMAIL_ICON}<span>${emailLabel}</span></button>
+        </div>
+        <div class="tg-panel" id="tgPanel" aria-live="polite">
+            <div class="tg-title">Telegram orqali tasdiqlash</div>
+            <div class="tg-code" id="tgCode">··</div>
+            <p class="tg-status" id="tgStatus">Tayyorlanmoqda...</p>
+            <a class="tg-open disabled" id="tgOpen" href="#" target="_blank" rel="noopener">${TELEGRAM_ICON}<span>Telegramni ochish</span></a>
+            <button type="button" class="tg-cancel" id="tgCancel">Bekor qilish</button>
+        </div>
+        ${isRegister ? `<p class="social-note">Davom etish orqali siz bizning <a href="/privacy" target="_blank">Maxfiylik siyosati</a>miz va foydalanish shartlarimizga rozilik bildirasiz.</p>` : ''}`;
+}
+
+function authChoicesScript() {
+    return `
+        (function () {
+            var emailBtn = document.getElementById("emailToggle");
+            var emailSec = document.getElementById("emailSection");
+            if (emailBtn && emailSec) {
+                if (emailSec.classList.contains("open")) emailBtn.setAttribute("aria-expanded", "true");
+                emailBtn.addEventListener("click", function () {
+                    var open = emailSec.classList.toggle("open");
+                    emailBtn.setAttribute("aria-expanded", open ? "true" : "false");
+                    if (open) { var f = emailSec.querySelector("input:not([type=hidden])"); if (f) setTimeout(function () { f.focus(); }, 60); }
+                });
+            }
+            var tgBtn = document.getElementById("tgLoginBtn");
+            if (!tgBtn) return;
+            var panel = document.getElementById("tgPanel");
+            var timer = null, token = null;
+            function text(id, t) { var el = document.getElementById(id); if (el) el.textContent = t; }
+            function stop() { if (timer) clearInterval(timer); timer = null; token = null; }
+            document.getElementById("tgCancel").addEventListener("click", function () { stop(); panel.classList.remove("open"); });
+            function poll() {
+                if (!token) return;
+                fetch("/auth/telegram/poll", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: token }) })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d.status === "approved") { stop(); text("tgStatus", "✅ Kirilmoqda..."); location.href = d.redirect || "/home"; }
+                        else if (d.status === "awaiting_contact") text("tgStatus", "Telegramda telefon raqamingizni ulashing (pastdagi tugma).");
+                        else if (d.status === "awaiting_match") text("tgStatus", "Telegramda shu raqamni tanlang: " + document.getElementById("tgCode").textContent);
+                        else if (d.status === "denied") { stop(); text("tgStatus", "❌ So'rov bekor qilindi. Qaytadan urinib ko'ring."); }
+                        else if (d.status === "expired") { stop(); text("tgStatus", "Muddat tugadi. Qaytadan urinib ko'ring."); }
+                    })
+                    .catch(function () {});
+            }
+            tgBtn.addEventListener("click", function () {
+                stop();
+                panel.classList.add("open");
+                text("tgCode", "··"); text("tgStatus", "Tayyorlanmoqda...");
+                var openLink = document.getElementById("tgOpen"); openLink.classList.add("disabled");
+                fetch("/auth/telegram/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ next: tgBtn.getAttribute("data-next") || "/home" }) })
+                    .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+                    .then(function (res) {
+                        if (!res.ok) { text("tgStatus", res.d.error || "Xatolik. Qaytadan urinib ko'ring."); return; }
+                        token = res.d.token;
+                        text("tgCode", res.d.code);
+                        openLink.href = res.d.deepLink; openLink.classList.remove("disabled");
+                        text("tgStatus", "1) Telegramni oching va Start bosing.  2) Botda shu raqamni tanlang.");
+                        try { window.open(res.d.deepLink, "_blank"); } catch (e) {}
+                        timer = setInterval(poll, 2000);
+                    })
+                    .catch(function () { text("tgStatus", "Tarmoq xatosi. Qaytadan urinib ko'ring."); });
+            });
+        })();
+    `;
+}
+
 const SOCIAL_CSS = `
         .social-sep { display: flex; align-items: center; gap: 0.8rem; margin: 1.1rem 0 0.9rem; color: var(--color-text-muted); font-size: 0.82rem; }
         .social-sep::before, .social-sep::after { content: ''; flex: 1; height: 1px; background: var(--color-border); }
@@ -2972,7 +3066,24 @@ const SOCIAL_CSS = `
         .social-btn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
         .social-btn svg { width: 20px; height: 20px; flex: none; }
         .social-note { font-size: 0.76rem; color: var(--color-text-muted); line-height: 1.5; margin: 0.8rem 0 0; }
-        .social-note a { color: var(--color-accent); font-weight: 600; }`;
+        .social-note a { color: var(--color-accent); font-weight: 600; }
+        .auth-choices { display: grid; gap: 0.7rem; }
+        button.social-btn { width: 100%; box-sizing: border-box; cursor: pointer; }
+        .social-btn.primary { min-height: 54px; font-size: 1rem; border: 2px solid var(--color-primary); box-shadow: 0 6px 18px rgba(45, 27, 105, .10); }
+        .social-btn.tg { background: #229ED9; border-color: #229ED9; color: #fff; }
+        .social-btn.tg:hover { background: #1d8fc6; border-color: #1d8fc6; }
+        .social-btn.ghost { background: transparent; color: var(--color-text-muted); }
+        .email-section { display: none; margin-top: 1.1rem; text-align: left; }
+        .email-section.open { display: block; }
+        .tg-panel { display: none; margin-top: 1rem; padding: 1.1rem; border-radius: 18px; border: 1.5px solid #229ED9; background: color-mix(in srgb, #229ED9 9%, var(--color-surface)); text-align: center; }
+        .tg-panel.open { display: block; }
+        .tg-title { font-weight: 700; font-size: 0.9rem; color: var(--color-text-muted); }
+        .tg-code { font: 800 3rem 'Sora', sans-serif; letter-spacing: 4px; margin: 0.2rem 0; color: var(--color-text); }
+        .auth-card .tg-status { font-size: 0.86rem; line-height: 1.5; color: var(--color-text-muted); margin: 0 0 0.6rem; }
+        .auth-card a.tg-open { display: flex; align-items: center; justify-content: center; gap: 0.6rem; min-height: 50px; border-radius: 999px; background: #229ED9; color: #fff; font-weight: 700; text-decoration: none; }
+        .tg-open.disabled { opacity: .5; pointer-events: none; }
+        .tg-open svg { width: 20px; height: 20px; }
+        .tg-cancel { background: none; border: 0; color: var(--color-text-muted); margin-top: 0.7rem; cursor: pointer; font-size: 0.88rem; }`;
 const GOOGLE_ICON = `<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
 const APPLE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>`;
 function socialLoginHtml(next, isRegister) {
@@ -2994,6 +3105,7 @@ function renderRegisterPage(message, isError = true) {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
     <style>
         .pw-field { position: relative; }
         .pw-field input { padding-right: 2.6rem !important; }
@@ -3018,12 +3130,14 @@ function renderRegisterPage(message, isError = true) {
         ${AUTH_LOGO_SVG}
         <h2>Hisob yaratish</h2>
         ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
+        ${authChoicesHtml('/home', true)}
+        <div class="email-section${message ? ' open' : ''}" id="emailSection">
         <div class="register-form-wrap" id="registerFormWrap">
         <form method=post action=/register id="registerForm">
             <input type="hidden" name="regMethod" id="regMethodInput" value="email">
 
             <div class="mode-toggle" style="display:flex; gap:0.6rem; margin-bottom:0.8rem;">
-                <button type="button" class="mode-btn active" data-method="email" id="methodEmailBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid var(--color-primary); background:#EFEAF8; color:var(--color-primary); font-weight:600; cursor:pointer;">Email</button>
+                <button type="button" class="mode-btn active" data-method="email" id="methodEmailBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid var(--color-primary); background:var(--auth-tint); color:var(--color-primary); font-weight:600; cursor:pointer;">Email</button>
                 <button type="button" class="mode-btn" data-method="phone" id="methodPhoneBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid var(--color-border); background:transparent; color:var(--color-text); font-weight:600; cursor:pointer;">Telefon</button>
             </div>
 
@@ -3047,11 +3161,11 @@ function renderRegisterPage(message, isError = true) {
             <button type=submit>Ro'yxatdan o'tish</button>
             <p class="consent-note">Ro'yxatdan o'tish orqali siz bizning <a href="/privacy" target="_blank">Maxfiylik siyosati</a>miz va foydalanish shartlarimizga rozilik bildirasiz.</p>
         </form>
-        ${socialLoginHtml('/home', true)}
+        </div>
         </div>
         <p>Hisobingiz bormi? <a href=/login>Kirish</a></p>
     </div>
-    <script>${passwordToggleScript()}
+    <script>${passwordToggleScript()}${authChoicesScript()}
         // Client-side confirm-password check (server also re-checks this)
         const form = document.getElementById('registerForm');
         const pw = document.getElementById('password');
@@ -3081,10 +3195,10 @@ function renderRegisterPage(message, isError = true) {
             emailBtn.classList.toggle('active', !isPhone);
             phoneBtn.classList.toggle('active', isPhone);
             emailBtn.style.borderColor = isPhone ? 'var(--color-border)' : 'var(--color-primary)';
-            emailBtn.style.background = isPhone ? 'transparent' : '#EFEAF8';
+            emailBtn.style.background = isPhone ? 'transparent' : 'var(--auth-tint)';
             emailBtn.style.color = isPhone ? 'var(--color-text)' : 'var(--color-primary)';
             phoneBtn.style.borderColor = isPhone ? 'var(--color-primary)' : 'var(--color-border)';
-            phoneBtn.style.background = isPhone ? '#EFEAF8' : 'transparent';
+            phoneBtn.style.background = isPhone ? 'var(--auth-tint)' : 'transparent';
             phoneBtn.style.color = isPhone ? 'var(--color-primary)' : 'var(--color-text)';
 
             emailInput.style.display = isPhone ? 'none' : 'block';
@@ -3108,6 +3222,7 @@ function renderLoginPage(message, isError = true, next = '/home') {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
     <style>
         .pw-field { position: relative; }
         .pw-field input { padding-right: 2.6rem !important; }
@@ -3127,6 +3242,8 @@ function renderLoginPage(message, isError = true, next = '/home') {
         ${AUTH_LOGO_SVG}
         <h2>Xush kelibsiz</h2>
         ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
+        ${authChoicesHtml(safeNext, false)}
+        <div class="email-section${message ? ' open' : ''}" id="emailSection">
         <form method=post action=/login>
             <input type=hidden name=next value="${htmlEsc(safeNext)}">
             <input name=identifier placeholder="Email, telefon yoki foydalanuvchi nomi" required>
@@ -3136,11 +3253,11 @@ function renderLoginPage(message, isError = true, next = '/home') {
             </div>
             <button type=submit>Kirish</button>
         </form>
-        ${socialLoginHtml(safeNext, false)}
         <p><a href=/forgot-password style="font-size:0.85rem;">Parolni unutdingizmi?</a></p>
+        </div>
         <p>Hisobingiz yo'q? <a href=/register>Ro'yxatdan o'tish</a></p>
     </div>
-    <script>${passwordToggleScript()}</script>
+    <script>${passwordToggleScript()}${authChoicesScript()}</script>
     </body></html>`;
 }
 
@@ -3401,6 +3518,7 @@ function renderVerifyPage(identifier, method, message, isError = true, phoneCode
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
     <style>
         .auth-logo { height: 40px; margin-bottom: 1rem; } ${AUTH_LOGO_CSS}
         .code-input {
@@ -3410,7 +3528,7 @@ function renderVerifyPage(identifier, method, message, isError = true, phoneCode
         .resend-link { font-size: 0.85rem; margin-top: 0.8rem; display: inline-block; }
         .phone-code-display {
             font-family: var(--font-display); font-weight: 700; font-size: 2.2rem;
-            letter-spacing: 6px; color: var(--color-primary); background: #EFEAF8;
+            letter-spacing: 6px; color: var(--color-primary); background: var(--auth-tint);
             border-radius: var(--radius-sm); padding: 1rem; margin: 1rem 0;
         }
         .bot-link-btn {
@@ -4856,6 +4974,7 @@ function renderForgotPasswordPage(message, isError = true, method = 'email') {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <script src="/interactions.js" defer></script>
     <style>.auth-logo { height: 40px; margin-bottom: 1rem; } ${AUTH_LOGO_CSS}</style>
@@ -4865,8 +4984,8 @@ function renderForgotPasswordPage(message, isError = true, method = 'email') {
         <h2>Parolni tiklash</h2>
         <p style="color:var(--color-text-muted); font-size:0.9rem; margin-bottom:1rem;">Qaysi usulda ro'yxatdan o'tgansiz?</p>
         <div style="display:flex; gap:0.5rem; margin-bottom:1rem;">
-            <button type="button" class="mode-btn" data-method="email" id="fpMethodEmailBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid ${!isPhone ? 'var(--color-primary)' : 'var(--color-border)'}; background:${!isPhone ? '#EFEAF8' : 'transparent'}; color:${!isPhone ? 'var(--color-primary)' : 'var(--color-text)'}; font-weight:600; cursor:pointer;">Email</button>
-            <button type="button" class="mode-btn" data-method="phone" id="fpMethodPhoneBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid ${isPhone ? 'var(--color-primary)' : 'var(--color-border)'}; background:${isPhone ? '#EFEAF8' : 'transparent'}; color:${isPhone ? 'var(--color-primary)' : 'var(--color-text)'}; font-weight:600; cursor:pointer;">Telefon</button>
+            <button type="button" class="mode-btn" data-method="email" id="fpMethodEmailBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid ${!isPhone ? 'var(--color-primary)' : 'var(--color-border)'}; background:${!isPhone ? 'var(--auth-tint)' : 'transparent'}; color:${!isPhone ? 'var(--color-primary)' : 'var(--color-text)'}; font-weight:600; cursor:pointer;">Email</button>
+            <button type="button" class="mode-btn" data-method="phone" id="fpMethodPhoneBtn" style="flex:1; padding:0.65rem; border-radius:var(--radius-sm); border:1.5px solid ${isPhone ? 'var(--color-primary)' : 'var(--color-border)'}; background:${isPhone ? 'var(--auth-tint)' : 'transparent'}; color:${isPhone ? 'var(--color-primary)' : 'var(--color-text)'}; font-weight:600; cursor:pointer;">Telefon</button>
         </div>
         ${message ? `<div class="message ${msgClass}">${message}</div>` : ''}
         <form method=post action=/forgot-password>
@@ -4892,10 +5011,10 @@ function renderForgotPasswordPage(message, isError = true, method = 'email') {
             fpPhoneInput.style.display = isPhone ? 'block' : 'none';
             fpPhoneInput.required = isPhone;
             fpEmailBtn.style.borderColor = !isPhone ? 'var(--color-primary)' : 'var(--color-border)';
-            fpEmailBtn.style.background = !isPhone ? '#EFEAF8' : 'transparent';
+            fpEmailBtn.style.background = !isPhone ? 'var(--auth-tint)' : 'transparent';
             fpEmailBtn.style.color = !isPhone ? 'var(--color-primary)' : 'var(--color-text)';
             fpPhoneBtn.style.borderColor = isPhone ? 'var(--color-primary)' : 'var(--color-border)';
-            fpPhoneBtn.style.background = isPhone ? '#EFEAF8' : 'transparent';
+            fpPhoneBtn.style.background = isPhone ? 'var(--auth-tint)' : 'transparent';
             fpPhoneBtn.style.color = isPhone ? 'var(--color-primary)' : 'var(--color-text)';
         }
         fpEmailBtn.addEventListener('click', () => setFpMethod('email'));
@@ -4913,6 +5032,7 @@ function renderResetPasswordPage(identifier, method, message, isError = true) {
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)">
     <script src="/interactions.js" defer></script>
     <style>
         .auth-logo { height: 40px; margin-bottom: 1rem; } ${AUTH_LOGO_CSS}
@@ -5432,6 +5552,211 @@ app.get('/api/me', async (req, res) => {
 });
 
 const TELEGRAM_BOT_USERNAME = process.env.TELEGRAM_BOT_USERNAME || 'BirMillat_support_bot';
+
+// ---------- Telegram login ("Telegram orqali davom etish") through our support bot ----------
+// 1. The website asks for a login request: it gets a secret token (kept in the browser), a 2-digit number and a bot link.
+// 2. The person opens the bot (/start login_<token>). If this Telegram is not linked to an account yet, the bot asks them to
+//    share their own contact, then links an existing account with that phone number or creates a new one.
+// 3. The bot shows THREE numbers. Only the one displayed on the website approves the login. That number match is what stops
+//    someone from sending a victim a login link and getting signed in as them: the victim cannot see the attacker's screen.
+// 4. The website polls, and once approved the request is consumed exactly once and a normal session is created.
+const TG_LOGIN_TTL_MS = 5 * 60 * 1000;
+const tgLoginHash = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+
+function describeDevice(ua) {
+    ua = String(ua || '');
+    const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Windows/i.test(ua) ? 'Windows'
+        : /Macintosh|Mac OS X/i.test(ua) ? 'macOS' : /Linux/i.test(ua) ? 'Linux' : 'noma’lum qurilma';
+    const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\/|Opera/.test(ua) ? 'Opera' : /Firefox\/|FxiOS/.test(ua) ? 'Firefox'
+        : /Chrome\/|CriOS/.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'brauzer';
+    return browser + ' · ' + os;
+}
+
+async function tgLoginFindByToken(token) {
+    const r = await db.execute({ sql: 'SELECT * FROM telegram_login_requests WHERE token_hash = ?', args: [tgLoginHash(token)] });
+    return r.rows[0] || null;
+}
+async function tgLoginSetStatus(id, status, fromStatus) {
+    return db.execute({
+        sql: fromStatus ? 'UPDATE telegram_login_requests SET status = ? WHERE id = ? AND status = ?' : 'UPDATE telegram_login_requests SET status = ? WHERE id = ?',
+        args: fromStatus ? [status, id, fromStatus] : [status, id]
+    });
+}
+
+app.post('/auth/telegram/start', limit('tg-login-start', 12, 10 * 60 * 1000), async (req, res) => {
+    try {
+        if (!TELEGRAM_BOT_TOKEN) return res.status(503).json({ error: 'Telegram orqali kirish hozircha ishlamayapti.' });
+        const now = Date.now();
+        await db.execute({ sql: 'DELETE FROM telegram_login_requests WHERE expires_at < ?', args: [now - 60 * 60 * 1000] });
+        const token = crypto.randomBytes(18).toString('base64url');
+        const id = crypto.randomBytes(8).toString('hex');
+        const code = 10 + crypto.randomInt(90);   // 10..99
+        await db.execute({
+            sql: `INSERT INTO telegram_login_requests (id, token_hash, code, status, device, next_path, created_at, expires_at)
+                  VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
+            args: [id, tgLoginHash(token), code, describeDevice(req.get('user-agent')), safeNextPath(req.body && req.body.next), now, now + TG_LOGIN_TTL_MS]
+        });
+        res.json({ token, code, deepLink: `https://t.me/${TELEGRAM_BOT_USERNAME}?start=login_${token}`, expiresInSeconds: TG_LOGIN_TTL_MS / 1000 });
+    } catch (err) {
+        console.error('telegram login start error:', err);
+        res.status(500).json({ error: 'Server xatosi, qaytadan urinib ko‘ring.' });
+    }
+});
+
+app.post('/auth/telegram/poll', limit('tg-login-poll', 240, 10 * 60 * 1000), async (req, res) => {
+    try {
+        const token = String((req.body && req.body.token) || '');
+        if (token.length < 16 || token.length > 64) return res.json({ status: 'expired' });
+        const row = await tgLoginFindByToken(token);
+        if (!row || Number(row.expires_at) < Date.now() || row.status === 'used') return res.json({ status: 'expired' });
+        if (row.status === 'denied') return res.json({ status: 'denied' });
+        if (row.status !== 'approved') return res.json({ status: row.status });   // pending | awaiting_contact | awaiting_match
+
+        // Approved: consume it exactly once, then sign this browser in.
+        const claimed = await tgLoginSetStatus(row.id, 'used', 'approved');
+        if (!claimed.rowsAffected) return res.json({ status: 'expired' });
+        const user = await getUserById(row.user_id);
+        if (!user || user.is_blocked) return res.json({ status: 'denied' });
+        await establishSession(req, user);
+        if (user.lang && SUPPORTED_LANGS.includes(user.lang)) {
+            res.cookie('bm_lang', user.lang, { maxAge: 365 * 24 * 60 * 60 * 1000, httpOnly: false, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
+        }
+        res.json({ status: 'approved', redirect: safeNextPath(row.next_path) });
+    } catch (err) {
+        console.error('telegram login poll error:', err);
+        res.status(500).json({ error: 'Server xatosi' });
+    }
+});
+
+// Bot: /start login_<token>
+async function handleTelegramLoginStart(chatId, token) {
+    if (rl.hit('tg-login-chat', chatId, 8, 10 * 60 * 1000)) {
+        await sendTelegramMessageTo(chatId, '⏳ Juda ko‘p urinish. Birozdan so‘ng qayta urinib ko‘ring.');
+        return;
+    }
+    const row = await tgLoginFindByToken(token);
+    if (!row || Number(row.expires_at) < Date.now() || row.status !== 'pending') {
+        await sendTelegramMessageTo(chatId, "❌ Kirish so'rovi muddati tugagan yoki allaqachon ishlatilgan. Saytga qaytib, qaytadan urinib ko'ring.");
+        return;
+    }
+    const found = await db.execute({ sql: 'SELECT * FROM users WHERE telegram_chat_id = ?', args: [chatId] });
+    if (found.rows[0]) { await tgLoginAskMatch(row, found.rows[0], chatId); return; }
+
+    await db.execute({ sql: "UPDATE telegram_login_requests SET status = 'awaiting_contact', chat_id = ? WHERE id = ?", args: [chatId, row.id] });
+    await sendTelegramMessageTo(chatId,
+        "👋 Bu Telegram hali BirMillat hisobiga ulanmagan.\n\nMavjud hisobingizga ulanish yoki yangi hisob ochish uchun pastdagi tugma orqali <b>o'zingizning</b> telefon raqamingizni ulashing.",
+        { keyboard: [[{ text: '📱 Raqamni ulashish', request_contact: true }]], resize_keyboard: true, one_time_keyboard: true });
+}
+
+// Bot: shows three numbers; only the one shown on the website approves the login.
+async function tgLoginAskMatch(row, user, chatId) {
+    if (user.is_blocked) {
+        await tgLoginSetStatus(row.id, 'denied');
+        await sendTelegramMessageTo(chatId, '🚫 Hisobingiz bloklangan. Savollar bo‘yicha shu botga yozing.');
+        return;
+    }
+    await db.execute({ sql: "UPDATE telegram_login_requests SET status = 'awaiting_match', chat_id = ?, user_id = ? WHERE id = ?", args: [chatId, user.id, row.id] });
+    const code = Number(row.code);
+    const options = [code];
+    while (options.length < 3) { const n = 10 + crypto.randomInt(90); if (!options.includes(n)) options.push(n); }
+    for (let i = options.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [options[i], options[j]] = [options[j], options[i]]; }
+    await sendTelegramMessageTo(chatId,
+        `🔐 <b>BirMillat'ga kirish</b>\n\nHisob: <b>@${escapeHtmlForTelegram(user.username)}</b>\nQurilma: ${escapeHtmlForTelegram(row.device || '—')}\n\n` +
+        `Saytda ko'rsatilgan <b>raqamni</b> tanlang. Agar kirishni siz boshlamagan bo'lsangiz, ❌ tugmasini bosing.`,
+        { inline_keyboard: [
+            options.map(n => ({ text: String(n), callback_data: `tl:${row.id}:${n}` })),
+            [{ text: '❌ Bu men emasman', callback_data: `tl:${row.id}:x` }]
+        ] });
+}
+
+// Bot: inline-button tap. Returns the small toast text shown to the person.
+async function handleTelegramLoginCallback(callbackQuery, chatId, messageId, data) {
+    const [, id, pick] = data.split(':');
+    const tapper = String((callbackQuery.from && callbackQuery.from.id) || '');
+    const r = await db.execute({ sql: 'SELECT * FROM telegram_login_requests WHERE id = ?', args: [String(id || '')] });
+    const row = r.rows[0];
+    if (!row || row.status !== 'awaiting_match' || String(row.chat_id) !== chatId || tapper !== chatId || Number(row.expires_at) < Date.now()) {
+        await editTelegramMessage(chatId, messageId, "⌛ Bu so'rov muddati tugagan yoki allaqachon yakunlangan.");
+        return 'Muddati tugagan';
+    }
+    if (pick === 'x') {
+        await tgLoginSetStatus(row.id, 'denied');
+        await editTelegramMessage(chatId, messageId, '❌ Bekor qilindi. Hech kim tizimga kirmadi.');
+        return 'Bekor qilindi';
+    }
+    if (Number(pick) === Number(row.code)) {
+        const ok = await tgLoginSetStatus(row.id, 'approved', 'awaiting_match');
+        if (ok.rowsAffected) await editTelegramMessage(chatId, messageId, '✅ Tasdiqlandi. Saytga qayting — tizimga kirdingiz.');
+        return '✅ Tasdiqlandi';
+    }
+    await tgLoginSetStatus(row.id, 'denied');
+    await editTelegramMessage(chatId, messageId, "❌ Noto'g'ri raqam. Xavfsizlik uchun so'rov bekor qilindi. Saytdan qaytadan urinib ko'ring.");
+    return 'Noto‘g‘ri raqam';
+}
+
+async function tgLoginCreateAccount(from, phone) {
+    let base = String((from && (from.username || from.first_name)) || 'user').normalize('NFKD').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 18);
+    if (base.length < 3) base = ('user' + base).slice(0, 18);
+    let username = base;
+    for (let i = 0; i < 12; i++) {
+        if (!(await getUserCaseInsensitive(username))) break;
+        username = base + crypto.randomInt(1000, 10000);   // at most 22 chars
+    }
+    // Telegram accounts have no password; this random one is never shown. They can set a new one with "Parolni unutdingizmi?".
+    const hash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
+    const id = await createUserSafely(username, null, phone, hash);
+    return getUserById(id);
+}
+
+// Bot: the person shared their contact while a login request was waiting for it.
+// Returns true when this contact belonged to a login request (so the normal phone-signup code must not run).
+async function handleTelegramLoginContact(chatId, message) {
+    const r = await db.execute({
+        sql: "SELECT * FROM telegram_login_requests WHERE chat_id = ? AND status = 'awaiting_contact' AND expires_at > ? ORDER BY created_at DESC LIMIT 1",
+        args: [chatId, Date.now()]
+    });
+    const row = r.rows[0];
+    if (!row) return false;
+    const removeKb = { remove_keyboard: true };
+    const contact = message.contact;
+    // Telegram fills in contact.user_id itself, so a typed or forwarded number cannot pass this check.
+    if (!contact.user_id || !message.from || String(contact.user_id) !== String(message.from.id)) {
+        await sendTelegramMessageTo(chatId, "❌ Iltimos, pastdagi tugma orqali <b>o'zingizning</b> raqamingizni ulashing (boshqa odamning kontaktini emas).");
+        return true;
+    }
+    const digits = String(contact.phone_number || '').replace(/\D/g, '');
+    if (digits.length < 9) {
+        await sendTelegramMessageTo(chatId, "❌ Raqamni aniqlab bo'lmadi. Saytdan qaytadan urinib ko'ring.", removeKb);
+        await tgLoginSetStatus(row.id, 'denied');
+        return true;
+    }
+    const matches = await db.execute({
+        sql: `SELECT * FROM users WHERE phone IS NOT NULL AND length(replace(replace(phone, '+', ''), ' ', '')) >= 9
+              AND ? LIKE '%' || replace(replace(phone, '+', ''), ' ', '')`,
+        args: [digits]
+    });
+    let user, note;
+    if (matches.rows.length > 1) {
+        await tgLoginSetStatus(row.id, 'denied');
+        await sendTelegramMessageTo(chatId, "⚠️ Bu raqam bilan bir nechta hisob topildi. Iltimos, shu botga yordam so'rab yozing.", removeKb);
+        return true;
+    } else if (matches.rows.length === 1) {
+        user = matches.rows[0];
+        if (user.telegram_chat_id && String(user.telegram_chat_id) !== chatId) {
+            await tgLoginSetStatus(row.id, 'denied');
+            await sendTelegramMessageTo(chatId, "⚠️ Bu raqamdagi hisob boshqa Telegram akkauntga ulangan. Yordam kerak bo'lsa, shu botga yozing.", removeKb);
+            return true;
+        }
+        await db.execute({ sql: 'UPDATE users SET telegram_chat_id = ? WHERE id = ?', args: [chatId, user.id] });
+        note = `✅ Raqam tasdiqlandi. Telegram <b>@${escapeHtmlForTelegram(user.username)}</b> hisobiga ulandi.`;
+    } else {
+        user = await tgLoginCreateAccount(message.from, '+' + digits);
+        note = `✅ Raqam tasdiqlandi. Yangi hisob yaratildi: <b>@${escapeHtmlForTelegram(user.username)}</b>.`;
+    }
+    await sendTelegramMessageTo(chatId, note, removeKb);
+    await tgLoginAskMatch(row, user, chatId);
+    return true;
+}
 
 const tgUserKey = (req) => String(req.session.userId || clientIp(req));
 
@@ -7248,6 +7573,8 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 await handleUserCertCallback(cbChatId, data);
             } else if (data.startsWith('cert:') && isTelegramAdmin(cbChatId)) {
                 await handleCertCallback(cbChatId, cbMessageId, data);
+            } else if (data.startsWith('tl:')) {
+                cbToast = await handleTelegramLoginCallback(callbackQuery, cbChatId, cbMessageId, data);
             } else if (data.startsWith('evt:')) {
                 // Event approve / reject buttons. Only an admin's own Telegram account counts
                 // (checked on the tapper, not on the chat, so group chats can't be abused).
@@ -7297,6 +7624,10 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
         // fallback, so it never accidentally gets forwarded to the admin instead.
         const startMatch = (message.text || '').trim().match(/^\/start\s+(\S+)/);
         if (startMatch) {
+            if (startMatch[1].startsWith('login_')) {
+                await handleTelegramLoginStart(fromChatId, startMatch[1].slice(6));
+                return;
+            }
             const link = await linkTelegramByToken(startMatch[1], fromChatId);
             if (link.ok) {
                 await sendTelegramMessageTo(fromChatId,
@@ -7336,6 +7667,7 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
         // button proves the Telegram account really owns that phone number (Telegram fills in
         // contact.user_id itself, so it can't be faked by typing a number).
         if (message.contact) {
+            if (await handleTelegramLoginContact(fromChatId, message)) return;
             const removeKb = { remove_keyboard: true };
             const contact = message.contact;
             if (!contact.user_id || !message.from || String(contact.user_id) !== String(message.from.id)) {
