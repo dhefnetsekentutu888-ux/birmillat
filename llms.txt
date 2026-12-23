@@ -17,7 +17,6 @@ The platform is entirely in Uzbek (Latin script) and targets Uzbek youth specifi
 - [Maqolalar](https://birmillat.uz/articles): User-written articles/blog posts that anyone registered can publish; readers can like articles and report inappropriate ones.
 - [Xabarlar](https://birmillat.uz/messages): Direct messaging between users, plus community group chats.
 - [Profil](https://birmillat.uz/profile): User profiles include a photo, bio, birthdate/region, a list of interest tags, and up to four personal achievements (each with its own photo and description) that show on the profile.
-- [Asoschilar / Ijtimoiy tarmoq](https://birmillat.uz/founders.html): The founding team page, with each member's role and their personal social-media links (Instagram/Telegram/LinkedIn), managed by the founder.
 
 Events, volunteer opportunities, and articles (both their list and detail pages) can be browsed by anyone without an account — registration is only required to actually take an action (RSVP, raise your hand, post, message, join a community, etc.).
 
