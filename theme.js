@@ -41,7 +41,10 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
         en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
         qq: ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr']
     };
-    window.formatUzDate = function (ts) {
+    // formatUzDate(ts, opts): by default "D Month YYYY" (date only). opts.year === false drops the year,
+    // opts.time === true appends ", HH:MM". Always Asia/Tashkent time, in the visitor's chosen language.
+    window.formatUzDate = function (ts, opts) {
+        opts = opts || {};
         var lang = (window.BirMillatI18n && window.BirMillatI18n.currentLang()) || 'uz';
         var months = FULL_MONTHS[lang] || FULL_MONTHS.uz;
         var parts = new Intl.DateTimeFormat('en-US', {
@@ -55,9 +58,11 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
         var year = get('year');
         var hour = get('hour') === '24' ? '00' : get('hour');
         var minute = get('minute');
-        return lang === 'en'
-            ? (month + ' ' + day + ', ' + year + ', ' + hour + ':' + minute)
-            : (day + ' ' + month + ' ' + year + ', ' + hour + ':' + minute);
+        var showYear = opts.year !== false;
+        var date = lang === 'en'
+            ? (month + ' ' + day + (showYear ? ', ' + year : ''))
+            : (day + ' ' + month + (showYear ? ' ' + year : ''));
+        return opts.time ? (date + ', ' + hour + ':' + minute) : date;
     };
 
     document.addEventListener('DOMContentLoaded', function () {
@@ -344,10 +349,17 @@ try { if (localStorage.getItem('bm_rail') === '1') document.documentElement.clas
                             bellList.innerHTML = '<div class="notif-empty">Hozircha bildirishnomalar yo\'q</div>';
                             return;
                         }
+                        // Notification text can contain user-written text (e.g. a message preview), so it must be escaped.
+                        var esc = function (v) {
+                            return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+                                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                            });
+                        };
                         bellList.innerHTML = items.map(function (n) {
-                            var href = n.link || '#';
-                            return '<a href="' + href + '" class="notif-item' + (n.isRead ? '' : ' unread') + '">' +
-                                '<div class="notif-text">' + n.content + '</div>' +
+                            // only same-site paths are allowed as links (blocks javascript: and external URLs)
+                            var href = (typeof n.link === 'string' && /^\/(?!\/)/.test(n.link)) ? n.link : '#';
+                            return '<a href="' + esc(href) + '" class="notif-item' + (n.isRead ? '' : ' unread') + '">' +
+                                '<div class="notif-text">' + esc(n.content) + '</div>' +
                                 '<div class="notif-time">' + timeAgo(n.createdAt) + '</div>' +
                                 '</a>';
                         }).join('');
@@ -451,20 +463,6 @@ window.BirMillatPush = {
 // steps that entirely. Available globally since this loads on every page.
 window.UZ_MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
 
-window.formatUzDate = function (ts, opts) {
-    opts = opts || {};
-    var d = new Date(ts);
-    var parts = [d.getDate(), window.UZ_MONTHS[d.getMonth()]];
-    if (opts.year !== false) parts.push(d.getFullYear());
-    var result = parts.join(' ');
-    if (opts.time) {
-        var hh = String(d.getHours()).padStart(2, '0');
-        var mm = String(d.getMinutes()).padStart(2, '0');
-        result += ', ' + hh + ':' + mm;
-    }
-    return result;
-};
-
 // ---------- Scroll-reveal (shared across every page) ----------
 // Add class="reveal" to any element and it fades/rises into view the first
 // time it enters the viewport — used by the redesigned pages instead of
@@ -537,3 +535,11 @@ document.addEventListener('DOMContentLoaded', function () {
     var vol = links.querySelector('a[href="/volunteer"]');
     if (vol) vol.insertAdjacentElement('afterend', a); else links.appendChild(a);
 });
+
+// iPhone home-screen icon: favicon.png has transparent rounded corners, which iOS fills with black.
+// Point every page at the full-square version instead (no need to edit each page's <head>).
+(function () {
+    var l = document.querySelector('link[rel="apple-touch-icon"]');
+    if (!l) { l = document.createElement('link'); l.rel = 'apple-touch-icon'; document.head.appendChild(l); }
+    l.href = '/apple-touch-icon.png';
+})();
