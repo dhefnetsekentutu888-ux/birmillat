@@ -1165,7 +1165,12 @@ async function setUserBlocked(username, blocked) {
         // Sessions store userId inside a JSON blob, so we scan rather than
         // query it directly — sessions tables are small enough that this is fine.
         const user = await getUser(username);
-        if (user) await destroyUserSessions(user.id);
+        if (user) {
+            await destroyUserSessions(user.id);
+            // An already-open chat connection outlives its destroyed session, so close it too.
+            const open = typeof onlineUsers !== 'undefined' ? onlineUsers.get(user.id) : null;
+            if (open) for (const sid of [...open]) { const sk = io.sockets.sockets.get(sid); if (sk) sk.disconnect(true); }
+        }
     }
 
     return result.rowsAffected > 0;
@@ -2574,6 +2579,9 @@ async function deleteFounder(id) {
 // express-session expects a store with get/set/destroy (callback-style).
 const Store = session.Store;
 class TursoStore extends Store {
+    // sid -> time of the last database write for that session (see touch())
+    _lastTouch = new Map();
+
     get(sid, callback) {
         db.execute({ sql: 'SELECT sess, expires FROM sessions WHERE sid = ?', args: [sid] })
             .then(result => {
@@ -2588,6 +2596,7 @@ class TursoStore extends Store {
     }
 
     set(sid, sessionData, callback) {
+        this._lastTouch.set(sid, Date.now());
         const expires = Date.now() + (sessionData.cookie.maxAge || 30 * 24 * 60 * 60 * 1000);
         const sess = JSON.stringify(sessionData);
         db.execute({
@@ -2608,12 +2617,20 @@ class TursoStore extends Store {
     }
 
     destroy(sid, callback) {
+        this._lastTouch.delete(sid);
         db.execute({ sql: 'DELETE FROM sessions WHERE sid = ?', args: [sid] })
             .then(() => callback && callback(null))
             .catch(err => callback && callback(err));
     }
 
+    // "rolling" sessions call touch() on every request. Writing to Turso each time made every page, image and script
+    // request cost a database write. The expiry is 30 days, so refreshing it at most once per 30 minutes is plenty.
     touch(sid, sessionData, callback) {
+        const last = this._lastTouch.get(sid) || 0;
+        if (Date.now() - last < 30 * 60 * 1000) return callback && callback(null);
+        if (this._lastTouch.size > 5000) {
+            for (const key of [...this._lastTouch.keys()].slice(0, 1000)) this._lastTouch.delete(key);
+        }
         this.set(sid, sessionData, callback);
     }
 }
@@ -2647,6 +2664,7 @@ function secretFromEnv(name) {
     return crypto.randomBytes(32).toString('hex');
 }
 const sessionMiddleware = session({
+    // If this is not set on the host, every restart or deploy signs everybody out (the temporary secret changes).
     secret: secretFromEnv('SESSION_SECRET'),
     resave: false,
     saveUninitialized: false,
@@ -2665,7 +2683,7 @@ const sessionMiddleware = session({
         secure: process.env.NODE_ENV === 'production'
     }
 });
-app.use(sessionMiddleware);
+// NOTE: app.use(sessionMiddleware) is registered AFTER express.static below, so static files never hit the session store.
 // { index: false } is essential here: without it, express.static silently
 // serves the literal index.html file for any GET / request *before* our own
 // app.get('/', ...) route below ever runs — which was the actual reason a
@@ -2704,6 +2722,7 @@ app.use(express.static(path.join(__dirname), {
         }
     }
 }));
+app.use(sessionMiddleware);
 
 // ---------- Language preference (uz / qq / ru / en) ----------
 // Pages are static HTML served via res.sendFile — there's no template engine
@@ -5945,6 +5964,7 @@ async function uploadToR2(buffer) {
 
 // The one function every upload in the app goes through.
 async function uploadImage(buffer) {
+    if (!detectImageType(buffer)) return { ok: false, error: 'Faqat rasm fayllari qabul qilinadi (JPG, PNG, GIF, WEBP)' };
     if (R2_ENABLED) {
         try {
             const r = await uploadToR2(buffer);
@@ -9496,7 +9516,11 @@ app.post('/admin/delete-account', async (req, res) => {
         { sql: 'DELETE FROM push_subscriptions WHERE user_id = ?' },
         { sql: 'DELETE FROM user_badges WHERE user_id = ?' },
         { sql: 'DELETE FROM notifications WHERE user_id = ?' },
-        { sql: 'DELETE FROM achievements WHERE user_id = ?' }
+        { sql: 'DELETE FROM achievements WHERE user_id = ?' },
+        { sql: 'DELETE FROM certificates WHERE user_id = ?' },
+        { sql: 'DELETE FROM community_reads WHERE user_id = ?' },
+        { sql: 'DELETE FROM event_team_posts WHERE author_id = ?' },
+        { sql: 'DELETE FROM telegram_login_requests WHERE user_id = ?' }
     ];
     for (const t of tables) {
         try { await db.execute({ sql: t.sql, args: t.args || [id] }); } catch (e) { console.error(t.sql, e.message); }
@@ -9893,6 +9917,11 @@ io.on('connection', (socket) => {
     }
     const userId = session.userId;
 
+    // A blocked account must not keep (or open) a live connection.
+    getUserById(userId).then(u => { if (u && u.is_blocked) socket.disconnect(true); }).catch(() => {});
+    // At most 30 chat messages per minute per person (stops flooding a chat or the database).
+    const tooFast = () => rl.hit('socket-msg', String(userId), 30, 60 * 1000);
+
     if (!onlineUsers.has(userId)) onlineUsers.set(userId, new Set());
     onlineUsers.get(userId).add(socket.id);
 
@@ -9910,6 +9939,7 @@ io.on('connection', (socket) => {
 
     socket.on('send_message', async (data, callback) => {
         try {
+            if (tooFast()) { if (callback) callback({ error: 'Juda tez yuboryapsiz. Biroz kuting.' }); return; }
             const { toUsername, content, replyToId } = data || {};
             const trimmed = (content || '').trim();
             if (!toUsername || !trimmed) {
@@ -10076,6 +10106,7 @@ io.on('connection', (socket) => {
 
     socket.on('send_community_message', async (data, callback) => {
         try {
+            if (tooFast()) { if (callback) callback({ error: 'Juda tez yuboryapsiz. Biroz kuting.' }); return; }
             const { communityId, content, replyToId } = data || {};
             const trimmed = (content || '').trim();
             if (!communityId || !trimmed) {
