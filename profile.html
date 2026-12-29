@@ -562,6 +562,15 @@ body { font-family: 'Inter', sans-serif; }
                     <button class="btn btn-primary btn-zoom settings-row-action" id="pushSubscribeBtn" style="display:none;">Yoqish</button>
                     <button class="btn btn-outline settings-row-action" id="pushUnsubscribeBtn" style="display:none;">O'chirish</button>
                 </div>
+                <div class="settings-row" id="deleteAccountRow">
+                    <div class="settings-row-icon" style="color:#D64545;"><i class="fas fa-trash"></i></div>
+                    <div class="settings-row-body">
+                        <div class="settings-row-title">Hisobni o'chirish</div>
+                        <p id="deleteStatusText" class="settings-row-desc">Hisobingiz va shaxsiy ma'lumotlaringiz o'chiriladi. Tasdiqlagandan keyin 48 soat ichida fikringizni o'zgartirishingiz mumkin.</p>
+                    </div>
+                    <button class="btn btn-outline settings-row-action" id="deleteAccountBtn" style="color:#D64545; border-color:#D64545;">O'chirish</button>
+                    <button class="btn btn-primary btn-zoom settings-row-action" id="cancelDeletionBtn" style="display:none;">Bekor qilish</button>
+                </div>
             </div>
         </main>
     </div>
@@ -1361,6 +1370,130 @@ body { font-family: 'Inter', sans-serif; }
     document.addEventListener('keydown', function (e) {
         if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-copy]')) onCopy(e.target, e);
     });
+})();
+</script>
+
+<style>
+.dm-modal { display: none; position: fixed; inset: 0; z-index: 500; background: rgba(10, 6, 24, 0.62); align-items: center; justify-content: center; padding: 1.2rem; }
+.dm-modal.open { display: flex; }
+.dm-card { background: var(--color-surface); color: var(--color-text); border: 1px solid var(--color-border); border-radius: 24px; max-width: 440px; width: 100%; padding: 1.6rem 1.4rem; max-height: 90dvh; overflow-y: auto; }
+.dm-card h3 { margin: 0 0 0.6rem; font: 800 1.2rem 'Sora', sans-serif; }
+.dm-card p, .dm-card li { font-size: 0.92rem; line-height: 1.55; color: var(--color-text-muted); }
+.dm-card ul { padding-left: 1.1rem; margin: 0.4rem 0 1rem; }
+.dm-choice { display: flex; align-items: center; gap: 0.7rem; width: 100%; min-height: 52px; margin-top: 0.6rem; padding: 0 1rem; border-radius: 16px; border: 1.5px solid var(--color-border); background: var(--color-surface); color: var(--color-text); font: 600 0.95rem 'Inter', sans-serif; cursor: pointer; text-align: left; }
+.dm-input { width: 100%; box-sizing: border-box; min-height: 54px; font-size: 22px; letter-spacing: 6px; text-align: center; border-radius: 14px; border: 1.5px solid var(--color-border); background: var(--color-bg); color: var(--color-text); }
+.dm-danger { width: 100%; min-height: 50px; margin-top: 0.8rem; border: 0; border-radius: 999px; background: #D64545; color: #fff; font: 700 1rem 'Inter', sans-serif; cursor: pointer; }
+.dm-danger:disabled { opacity: .6; cursor: default; }
+.dm-link { display: block; margin: 0.8rem auto 0; background: none; border: 0; color: var(--color-text-muted); cursor: pointer; font-size: 0.88rem; text-decoration: underline; }
+.dm-msg { min-height: 1.2em; margin-top: 0.6rem; font-size: 0.88rem; color: #D64545; }
+@media (max-width: 560px) { .dm-modal { align-items: flex-end; padding: 0; } .dm-card { max-width: none; border-radius: 24px 24px 0 0; padding-bottom: calc(1.6rem + env(safe-area-inset-bottom, 0px)); } }
+</style>
+<div class="dm-modal" id="dmModal" role="dialog" aria-modal="true" aria-labelledby="dmTitle">
+    <div class="dm-card">
+        <div id="dmStep1">
+            <h3 id="dmTitle">Hisobni o'chirish</h3>
+            <p><b>O'chiriladi:</b></p>
+            <ul><li>profilingiz, yutuqlaringiz va sertifikatlaringiz</li><li>xabarlaringiz, a'zoliklaringiz va kuzatishlaringiz</li></ul>
+            <p>Siz yaratgan ommaviy maqola, tadbir va jamoalar saytda qoladi.</p>
+            <p><b>Tasdiqlash kodini qayerga yuboraymiz?</b></p>
+            <div id="dmChoices"></div>
+            <div class="dm-msg" id="dmMsg1"></div>
+            <button type="button" class="dm-link" data-dm-close>Bekor qilish</button>
+        </div>
+        <div id="dmStep2" style="display:none;">
+            <h3>Kodni kiriting</h3>
+            <p id="dmSentText">Kod yuborildi.</p>
+            <input class="dm-input" id="dmCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="······">
+            <div class="dm-msg" id="dmMsg2"></div>
+            <button type="button" class="dm-danger" id="dmConfirmBtn">Tasdiqlash va o'chirishni rejalashtirish</button>
+            <button type="button" class="dm-link" id="dmBackBtn">Boshqa usul / yangi kod</button>
+        </div>
+        <div id="dmStep3" style="display:none;">
+            <h3>O'chirish rejalashtirildi</h3>
+            <p id="dmDoneText"></p>
+            <p>Shu vaqtgacha xohlagan payt bekor qilishingiz mumkin. Biz sizga email yoki Telegram orqali ham eslatamiz.</p>
+            <button type="button" class="dm-danger" id="dmCancelBtn" style="background:var(--color-accent); color:var(--color-on-accent);">O'chirishni bekor qilish</button>
+            <button type="button" class="dm-link" data-dm-close>Yopish</button>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    var modal = document.getElementById('dmModal');
+    var delBtn = document.getElementById('deleteAccountBtn');
+    var cancelBtn = document.getElementById('cancelDeletionBtn');
+    var statusText = document.getElementById('deleteStatusText');
+    if (!modal || !delBtn) return;
+    var DEFAULT_TEXT = statusText.textContent;
+    var state = { channels: {}, scheduledFor: null };
+    function $(id) { return document.getElementById(id); }
+    function api(path, body) {
+        return fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+            .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); });
+    }
+    function fmt(ms) { return window.formatUzDate ? window.formatUzDate(ms, { time: true }) : new Date(ms).toLocaleString(); }
+    function step(n) { [1, 2, 3].forEach(function (i) { $('dmStep' + i).style.display = i === n ? 'block' : 'none'; }); }
+    function close() { modal.classList.remove('open'); }
+    function refreshRow() {
+        try { sessionStorage.removeItem('bm_del'); } catch (e) {}
+        return api('/api/account/delete/status').then(function (res) {
+            if (!res.ok) return;
+            state.channels = res.d.channels || {}; state.scheduledFor = res.d.scheduledFor;
+            var scheduled = !!state.scheduledFor;
+            delBtn.style.display = scheduled ? 'none' : '';
+            cancelBtn.style.display = scheduled ? '' : 'none';
+            statusText.textContent = scheduled ? 'Hisobingiz ' + fmt(state.scheduledFor) + ' da o\u2018chiriladi. Shu vaqtgacha bekor qilishingiz mumkin.' : DEFAULT_TEXT;
+        });
+    }
+    function buildChoices() {
+        var box = $('dmChoices'); box.innerHTML = '';
+        function add(icon, label, channel) {
+            var b = document.createElement('button'); b.type = 'button'; b.className = 'dm-choice';
+            b.innerHTML = '<i class="' + icon + '"></i><span></span>'; b.lastChild.textContent = label;
+            b.addEventListener('click', function () { requestCode(channel, b); });
+            box.appendChild(b);
+        }
+        if (state.channels.email) add('fas fa-envelope', 'Email: ' + state.channels.email, 'email');
+        if (state.channels.telegram) add('fab fa-telegram', 'Telegram', 'telegram');
+        if (!box.children.length) $('dmMsg1').textContent = 'Tasdiqlash usuli topilmadi. Iltimos, yordam uchun support sahifasiga yozing.';
+    }
+    function requestCode(channel, btn) {
+        $('dmMsg1').textContent = ''; btn.disabled = true;
+        api('/api/account/delete/request-code', { channel: channel }).then(function (res) {
+            btn.disabled = false;
+            if (!res.ok) { $('dmMsg1').textContent = res.d.error || 'Xatolik. Qayta urinib ko\u2018ring.'; return; }
+            $('dmSentText').textContent = (channel === 'email' ? 'Email' : 'Telegram') + ' orqali 6 xonali kod yuborildi. Kod 10 daqiqa amal qiladi.';
+            $('dmCode').value = ''; $('dmMsg2').textContent = ''; step(2); setTimeout(function () { $('dmCode').focus(); }, 80);
+        }).catch(function () { btn.disabled = false; $('dmMsg1').textContent = 'Tarmoq xatosi. Qayta urinib ko\u2018ring.'; });
+    }
+    function open() {
+        refreshRow().then(function () {
+            if (state.scheduledFor) { $('dmDoneText').textContent = 'Hisobingiz ' + fmt(state.scheduledFor) + ' da butunlay o\u2018chiriladi.'; step(3); }
+            else { buildChoices(); $('dmMsg1').textContent = $('dmMsg1').textContent; step(1); }
+            modal.classList.add('open');
+        });
+    }
+    function cancelDeletion(btn) {
+        btn.disabled = true;
+        api('/api/account/delete/cancel', {}).then(function () { btn.disabled = false; close(); refreshRow(); });
+    }
+    delBtn.addEventListener('click', open);
+    cancelBtn.addEventListener('click', function () { cancelDeletion(cancelBtn); });
+    $('dmCancelBtn').addEventListener('click', function () { cancelDeletion($('dmCancelBtn')); });
+    $('dmBackBtn').addEventListener('click', function () { buildChoices(); step(1); });
+    $('dmConfirmBtn').addEventListener('click', function () {
+        var btn = $('dmConfirmBtn'); btn.disabled = true; $('dmMsg2').textContent = '';
+        api('/api/account/delete/confirm', { code: $('dmCode').value }).then(function (res) {
+            btn.disabled = false;
+            if (!res.ok) { $('dmMsg2').textContent = res.d.error || 'Xatolik. Qayta urinib ko\u2018ring.'; return; }
+            state.scheduledFor = res.d.scheduledFor;
+            $('dmDoneText').textContent = 'Hisobingiz ' + fmt(state.scheduledFor) + ' da butunlay o\u2018chiriladi.';
+            step(3); refreshRow();
+        }).catch(function () { btn.disabled = false; $('dmMsg2').textContent = 'Tarmoq xatosi. Qayta urinib ko\u2018ring.'; });
+    });
+    modal.addEventListener('click', function (e) { if (e.target === modal || e.target.hasAttribute('data-dm-close')) close(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+    refreshRow();
 })();
 </script>
 </body>
