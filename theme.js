@@ -543,3 +543,38 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!l) { l = document.createElement('link'); l.rel = 'apple-touch-icon'; document.head.appendChild(l); }
     l.href = '/apple-touch-icon.png';
 })();
+
+// While an account deletion is scheduled, show a banner on every logged-in page with a one-tap cancel.
+(function () {
+    function run() {
+        if (!document.querySelector('.nav-links a[href="/profile"]')) return;   // logged-out pages have no profile link
+        var cached = null;
+        try { cached = JSON.parse(sessionStorage.getItem('bm_del') || 'null'); } catch (e) {}
+        function show(ms) {
+            if (!ms || document.getElementById('bmDelBanner')) return;
+            var bar = document.createElement('div');
+            bar.id = 'bmDelBanner';
+            bar.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.6rem 1rem;padding:.7rem 1rem;background:#D64545;color:#fff;font:600 .88rem/1.4 Inter,sans-serif;text-align:center;';
+            var msg = document.createElement('span');
+            msg.textContent = '\u26A0\uFE0F Hisobingiz ' + (window.formatUzDate ? window.formatUzDate(ms, { time: true }) : new Date(ms).toLocaleString()) + ' da o\u2018chiriladi.';
+            var btn = document.createElement('button');
+            btn.type = 'button'; btn.textContent = 'Bekor qilish';
+            btn.style.cssText = 'border:0;border-radius:999px;padding:.4rem 1rem;background:#fff;color:#D64545;font:700 .85rem Inter,sans-serif;cursor:pointer;';
+            btn.addEventListener('click', function () {
+                btn.disabled = true;
+                fetch('/api/account/delete/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+                    .then(function () { try { sessionStorage.removeItem('bm_del'); } catch (e) {} location.reload(); });
+            });
+            bar.appendChild(msg); bar.appendChild(btn);
+            var nav = document.querySelector('.navbar');
+            if (nav && nav.parentNode) nav.parentNode.insertBefore(bar, nav.nextSibling); else document.body.insertBefore(bar, document.body.firstChild);
+        }
+        if (cached && Date.now() - cached.t < 5 * 60 * 1000) { show(cached.v); return; }
+        fetch('/api/account/delete/status').then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+            if (!d) return;
+            try { sessionStorage.setItem('bm_del', JSON.stringify({ t: Date.now(), v: d.scheduledFor || null })); } catch (e) {}
+            show(d.scheduledFor);
+        }).catch(function () {});
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run); else run();
+})();
