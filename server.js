@@ -530,6 +530,20 @@ async function initDb() {
         )
     `);
 
+    // Self-service account deletion: one row per person who started it. scheduled_for stays NULL until they confirm the code.
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS account_deletions (
+            user_id INTEGER PRIMARY KEY,
+            channel TEXT,
+            code_hash TEXT,
+            code_expires_at INTEGER,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            requested_at INTEGER NOT NULL,
+            scheduled_for INTEGER,
+            cancel_token TEXT
+        )
+    `);
+
     // Community events — submitted by users, require approval before going public
     await db.execute(`
         CREATE TABLE IF NOT EXISTS events (
@@ -1147,6 +1161,7 @@ async function runMaintenance() {
     } catch (err) {
         console.error('Maintenance job failed (non-fatal):', err.message);
     }
+    await processScheduledDeletions();
 }
 function startMaintenanceJobs() {
     runMaintenance();
@@ -5783,6 +5798,256 @@ async function handleTelegramLoginContact(chatId, message) {
 
 const tgUserKey = (req) => String(req.session.userId || clientIp(req));
 
+// ---------- Account deletion ----------
+// Shared by the admin tool and the self-service flow below. Public content the person created (articles, events,
+// communities, volunteer listings) stays; everything personal is removed.
+async function deleteAccountData(user) {
+    const id = user.id;
+    const tables = [
+        { sql: 'DELETE FROM event_attendees WHERE user_id = ?' },
+        { sql: 'DELETE FROM event_checkins WHERE user_id = ?' },
+        { sql: 'DELETE FROM event_coordinators WHERE user_id = ?' },
+        { sql: 'DELETE FROM event_reviews WHERE user_id = ?' },
+        { sql: 'DELETE FROM volunteer_responses WHERE user_id = ?' },
+        { sql: 'DELETE FROM community_members WHERE user_id = ?' },
+        { sql: 'DELETE FROM community_messages WHERE sender_id = ?' },
+        { sql: 'DELETE FROM messages WHERE sender_id = ? OR receiver_id = ?', args: [id, id] },
+        { sql: 'DELETE FROM article_likes WHERE user_id = ?' },
+        { sql: 'DELETE FROM article_reports WHERE reporter_id = ?' },
+        { sql: 'DELETE FROM follows WHERE requester_id = ? OR target_id = ?', args: [id, id] },
+        { sql: 'DELETE FROM push_subscriptions WHERE user_id = ?' },
+        { sql: 'DELETE FROM user_badges WHERE user_id = ?' },
+        { sql: 'DELETE FROM notifications WHERE user_id = ?' },
+        { sql: 'DELETE FROM achievements WHERE user_id = ?' },
+        { sql: 'DELETE FROM certificates WHERE user_id = ?' },
+        { sql: 'DELETE FROM community_reads WHERE user_id = ?' },
+        { sql: 'DELETE FROM event_team_posts WHERE author_id = ?' },
+        { sql: 'DELETE FROM telegram_login_requests WHERE user_id = ?' },
+        { sql: 'DELETE FROM account_deletions WHERE user_id = ?' }
+    ];
+    for (const t of tables) {
+        try { await db.execute({ sql: t.sql, args: t.args || [id] }); } catch (e) { console.error(t.sql, e.message); }
+    }
+    await destroyUserSessions(id);
+    await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [id] });
+}
+
+// ---------- Self-service account deletion ----------
+// 1. The person asks for a code (sent by email or Telegram, whichever they have).  2. They enter it.
+// 3. The account is scheduled for deletion 48 hours later and can be cancelled until then: from the profile page, from the
+//    banner shown on every page, from a link in the email, or from a button in the Telegram message.
+// 4. An hourly job (runMaintenance) deletes accounts whose time has come.
+const ACCOUNT_DELETE_DELAY_MS = 48 * 60 * 60 * 1000;
+const deletionCodeHash = (userId, code) => crypto.createHash('sha256').update(userId + ':' + code).digest('hex');
+const formatTashkent = (ms) => new Date(Number(ms)).toLocaleString('en-GB', { timeZone: 'Asia/Tashkent', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function maskEmail(email) {
+    const [name, domain] = String(email || '').split('@');
+    if (!domain) return '';
+    return (name.length <= 2 ? name.slice(0, 1) : name.slice(0, 2)) + '***@' + domain;
+}
+function accountDeletionEmailHtml(title, bodyHtml) {
+    return `<div style="font-family:sans-serif; max-width:460px; margin:0 auto; padding:2rem; background:#FAF7F2;">
+        <h2 style="color:#2D1B69;">BirMillat</h2>
+        <h3 style="color:#1A1625;">${title}</h3>
+        <div style="color:#1A1625; font-size:15px; line-height:1.6;">${bodyHtml}</div>
+    </div>`;
+}
+// Tells the person on every channel they have (email and/or Telegram). Best effort: a failed send never blocks the flow.
+async function notifyAccountDeletion(user, { subject, emailBody, telegramText, telegramMarkup }) {
+    try { if (user.email) await sendEmail(user.email, subject, accountDeletionEmailHtml(subject, emailBody)); }
+    catch (e) { console.error('account deletion email failed:', e.message); }
+    try { if (user.telegram_chat_id) await sendTelegramMessageTo(String(user.telegram_chat_id), telegramText, telegramMarkup); }
+    catch (e) { console.error('account deletion telegram failed:', e.message); }
+}
+
+async function getDeletionRow(userId) {
+    const r = await db.execute({ sql: 'SELECT * FROM account_deletions WHERE user_id = ?', args: [userId] });
+    return r.rows[0] || null;
+}
+
+app.get('/api/account/delete/status', limit('acc-del-status', 120, 10 * 60 * 1000, tgUserKey), async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const user = await getUserById(req.session.userId);
+        if (!user) return res.status(401).json({ error: 'Unauthorized' });
+        const row = await getDeletionRow(user.id);
+        res.set('Cache-Control', 'no-store');
+        res.json({
+            channels: { email: user.email ? maskEmail(user.email) : null, telegram: !!user.telegram_chat_id },
+            scheduledFor: row && row.scheduled_for ? Number(row.scheduled_for) : null
+        });
+    } catch (err) {
+        console.error('account delete status error:', err);
+        res.status(500).json({ error: 'Server xatosi' });
+    }
+});
+
+app.post('/api/account/delete/request-code', limit('acc-del-code', 5, 60 * 60 * 1000, tgUserKey), async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const user = await getUserById(req.session.userId);
+        if (!user) return res.status(401).json({ error: 'Unauthorized' });
+        const existing = await getDeletionRow(user.id);
+        if (existing && existing.scheduled_for) {
+            return res.status(409).json({ error: 'Hisobni o‘chirish allaqachon rejalashtirilgan.', scheduledFor: Number(existing.scheduled_for) });
+        }
+        const channel = String((req.body && req.body.channel) || '');
+        if (channel === 'email' ? !user.email : channel === 'telegram' ? !user.telegram_chat_id : true) {
+            return res.status(400).json({ error: 'Bu usul mavjud emas.' });
+        }
+        const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+        await db.execute({
+            sql: `INSERT INTO account_deletions (user_id, channel, code_hash, code_expires_at, attempts, requested_at)
+                  VALUES (?, ?, ?, ?, 0, ?)
+                  ON CONFLICT(user_id) DO UPDATE SET channel = excluded.channel, code_hash = excluded.code_hash,
+                      code_expires_at = excluded.code_expires_at, attempts = 0`,
+            args: [user.id, channel, deletionCodeHash(user.id, code), Date.now() + 10 * 60 * 1000, Date.now()]
+        });
+        let sent = false;
+        if (channel === 'email') {
+            const r = await sendEmail(user.email, 'Hisobni o‘chirish uchun tasdiqlash kodi', accountDeletionEmailHtml('Hisobni o‘chirish',
+                `<p>Hisobingizni o‘chirish uchun kod:</p><div style="font-size:32px; font-weight:700; letter-spacing:4px; color:#D64545; margin:1rem 0;">${code}</div>
+                 <p style="color:#6B6478; font-size:13px;">Kod 10 daqiqa amal qiladi. Agar buni siz so‘ramagan bo‘lsangiz, hech narsa qilmang va parolingizni almashtiring.</p>`));
+            sent = !!(r && r.ok);
+        } else {
+            const r = await sendTelegramMessageTo(String(user.telegram_chat_id),
+                `🗑 <b>Hisobni o'chirish</b>\n\nTasdiqlash kodi: <code>${code}</code>\n\nKod 10 daqiqa amal qiladi. Agar buni siz so'ramagan bo'lsangiz, hech narsa qilmang.`);
+            sent = r !== false && !(r && r.ok === false);
+        }
+        if (!sent) return res.status(502).json({ error: 'Kodni yuborib bo‘lmadi. Birozdan so‘ng qayta urinib ko‘ring.' });
+        res.json({ ok: true, channel, expiresInMinutes: 10 });
+    } catch (err) {
+        console.error('account delete request-code error:', err);
+        res.status(500).json({ error: 'Server xatosi' });
+    }
+});
+
+app.post('/api/account/delete/confirm', limit('acc-del-confirm', 15, 60 * 60 * 1000, tgUserKey), async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const user = await getUserById(req.session.userId);
+        if (!user) return res.status(401).json({ error: 'Unauthorized' });
+        const row = await getDeletionRow(user.id);
+        if (!row || row.scheduled_for || !row.code_hash) return res.status(400).json({ error: 'Avval tasdiqlash kodini so‘rang.' });
+        if (Number(row.code_expires_at) < Date.now()) return res.status(400).json({ error: 'Kod muddati tugagan. Yangi kod so‘rang.' });
+        if (Number(row.attempts) >= 5) return res.status(429).json({ error: 'Juda ko‘p noto‘g‘ri urinish. Yangi kod so‘rang.' });
+        const code = String((req.body && req.body.code) || '').replace(/\D/g, '');
+        const a = Buffer.from(deletionCodeHash(user.id, code), 'hex');
+        const b = Buffer.from(String(row.code_hash), 'hex');
+        if (code.length !== 6 || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+            await db.execute({ sql: 'UPDATE account_deletions SET attempts = attempts + 1 WHERE user_id = ?', args: [user.id] });
+            return res.status(400).json({ error: `Kod noto‘g‘ri. Qolgan urinishlar: ${Math.max(0, 4 - Number(row.attempts))}` });
+        }
+        const scheduledFor = Date.now() + ACCOUNT_DELETE_DELAY_MS;
+        const cancelToken = crypto.randomBytes(16).toString('hex');
+        await db.execute({
+            sql: 'UPDATE account_deletions SET scheduled_for = ?, cancel_token = ?, code_hash = NULL, code_expires_at = NULL WHERE user_id = ?',
+            args: [scheduledFor, cancelToken, user.id]
+        });
+        const when = formatTashkent(scheduledFor);
+        const cancelUrl = `${SITE_URL}/account/delete/cancel?token=${cancelToken}`;
+        await notifyAccountDeletion(user, {
+            subject: 'Hisobingiz o‘chirish uchun rejalashtirildi',
+            emailBody: `<p><b>@${htmlEsc(user.username)}</b> hisobi <b>${when}</b> (Toshkent vaqti) da butunlay o‘chiriladi.</p>
+                <p>Fikringiz o‘zgarsa, shu vaqtgacha bekor qilishingiz mumkin:</p>
+                <p><a href="${cancelUrl}" style="display:inline-block; padding:12px 22px; background:#FF6B5B; color:#fff; border-radius:999px; text-decoration:none; font-weight:700;">O‘chirishni bekor qilish</a></p>
+                <p style="color:#6B6478; font-size:13px;">Agar buni siz qilmagan bo‘lsangiz, yuqoridagi tugma orqali bekor qiling va parolingizni almashtiring.</p>`,
+            telegramText: `⚠️ <b>Hisobingiz o'chirish uchun rejalashtirildi</b>\n\n@${escapeHtmlForTelegram(user.username)} hisobi <b>${when}</b> (Toshkent vaqti) da butunlay o'chiriladi.\n\nFikringiz o'zgarsa, shu vaqtgacha bekor qilishingiz mumkin.`,
+            telegramMarkup: { inline_keyboard: [[{ text: '❌ O‘chirishni bekor qilish', callback_data: `adc:${cancelToken}` }]] }
+        });
+        res.json({ ok: true, scheduledFor });
+    } catch (err) {
+        console.error('account delete confirm error:', err);
+        res.status(500).json({ error: 'Server xatosi' });
+    }
+});
+
+app.post('/api/account/delete/cancel', limit('acc-del-cancel', 20, 60 * 60 * 1000, tgUserKey), async (req, res) => {
+    if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
+    try {
+        const user = await getUserById(req.session.userId);
+        if (!user) return res.status(401).json({ error: 'Unauthorized' });
+        const row = await getDeletionRow(user.id);
+        await db.execute({ sql: 'DELETE FROM account_deletions WHERE user_id = ?', args: [user.id] });
+        if (row && row.scheduled_for) {
+            await notifyAccountDeletion(user, {
+                subject: 'Hisobni o‘chirish bekor qilindi',
+                emailBody: `<p><b>@${htmlEsc(user.username)}</b> hisobini o‘chirish bekor qilindi. Hisobingiz joyida.</p>`,
+                telegramText: `✅ <b>Hisobni o'chirish bekor qilindi.</b> @${escapeHtmlForTelegram(user.username)} hisobingiz joyida.`
+            });
+        }
+        res.json({ ok: true });
+    } catch (err) {
+        console.error('account delete cancel error:', err);
+        res.status(500).json({ error: 'Server xatosi' });
+    }
+});
+
+// The cancel link from the email. GET only shows a button (so link scanners cannot cancel by accident); POST does it.
+function deletionCancelPage(res, { title, message, token, button }) {
+    res.set('Cache-Control', 'no-store').send(`<!DOCTYPE html><html lang="uz"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>${title} — BirMillat</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mobile.css" media="(max-width: 860px)"></head>
+    <body class="auth-shell"><div class="auth-card"><h2>${title}</h2><p style="color:var(--color-text-muted); line-height:1.6;">${message}</p>
+    ${button ? `<form method="post" action="/account/delete/cancel"><input type="hidden" name="token" value="${htmlEsc(token)}"><button type="submit">${button}</button></form>` : '<p><a href="/home">Bosh sahifaga o‘tish</a></p>'}
+    </div></body></html>`);
+}
+app.get('/account/delete/cancel', limit('acc-del-cancel-link', 30, 10 * 60 * 1000), async (req, res) => {
+    const token = String(req.query.token || '');
+    const r = token.length === 32 ? await db.execute({ sql: 'SELECT user_id, scheduled_for FROM account_deletions WHERE cancel_token = ?', args: [token] }) : { rows: [] };
+    if (!r.rows[0]) return deletionCancelPage(res, { title: 'Havola yaroqsiz', message: 'Bu havola eskirgan yoki o‘chirish allaqachon bekor qilingan.' });
+    deletionCancelPage(res, { title: 'Hisobni o‘chirishni bekor qilasizmi?', message: `Hisobingiz <b>${formatTashkent(r.rows[0].scheduled_for)}</b> da o‘chirilishi rejalashtirilgan. Bekor qilsangiz, hisobingiz joyida qoladi.`, token, button: 'Ha, bekor qilish' });
+});
+app.post('/account/delete/cancel', limit('acc-del-cancel-link', 30, 10 * 60 * 1000), async (req, res) => {
+    const token = String((req.body && req.body.token) || '');
+    const r = token.length === 32 ? await db.execute({ sql: 'SELECT user_id FROM account_deletions WHERE cancel_token = ?', args: [token] }) : { rows: [] };
+    if (!r.rows[0]) return deletionCancelPage(res, { title: 'Havola yaroqsiz', message: 'Bu havola eskirgan yoki o‘chirish allaqachon bekor qilingan.' });
+    const user = await getUserById(r.rows[0].user_id);
+    await db.execute({ sql: 'DELETE FROM account_deletions WHERE user_id = ?', args: [r.rows[0].user_id] });
+    if (user) await notifyAccountDeletion(user, {
+        subject: 'Hisobni o‘chirish bekor qilindi',
+        emailBody: `<p><b>@${htmlEsc(user.username)}</b> hisobini o‘chirish bekor qilindi. Hisobingiz joyida.</p>`,
+        telegramText: `✅ <b>Hisobni o'chirish bekor qilindi.</b> @${escapeHtmlForTelegram(user.username)} hisobingiz joyida.`
+    });
+    deletionCancelPage(res, { title: 'Bekor qilindi', message: 'Hisobni o‘chirish bekor qilindi. Hisobingiz joyida.' });
+});
+
+// Bot: the "cancel" button in the Telegram message. Only the account's own linked Telegram can use it.
+async function handleAccountDeletionCancelCallback(callbackQuery, chatId, messageId, data) {
+    const token = String(data).slice(4);
+    const r = await db.execute({ sql: 'SELECT user_id FROM account_deletions WHERE cancel_token = ?', args: [token] });
+    const user = r.rows[0] ? await getUserById(r.rows[0].user_id) : null;
+    const tapper = String((callbackQuery.from && callbackQuery.from.id) || '');
+    if (!user || String(user.telegram_chat_id) !== chatId || tapper !== chatId) {
+        await editTelegramMessage(chatId, messageId, 'ℹ️ Bu so‘rov allaqachon bekor qilingan yoki muddati o‘tgan.');
+        return 'Topilmadi';
+    }
+    await db.execute({ sql: 'DELETE FROM account_deletions WHERE user_id = ?', args: [user.id] });
+    await editTelegramMessage(chatId, messageId, '✅ Hisobni o‘chirish bekor qilindi. Hisobingiz joyida.');
+    return '✅ Bekor qilindi';
+}
+
+// Runs from runMaintenance (hourly, and once at startup): deletes accounts whose 48 hours are over.
+async function processScheduledDeletions() {
+    try {
+        const due = await db.execute({ sql: 'SELECT user_id FROM account_deletions WHERE scheduled_for IS NOT NULL AND scheduled_for <= ?', args: [Date.now()] });
+        for (const r of due.rows) {
+            try {
+                const user = await getUserById(r.user_id);
+                if (!user) { await db.execute({ sql: 'DELETE FROM account_deletions WHERE user_id = ?', args: [r.user_id] }); continue; }
+                await deleteAccountData(user);
+                console.log('Account deleted on request (48h elapsed): user', user.id);
+                await notifyAccountDeletion(user, {
+                    subject: 'Hisobingiz o‘chirildi',
+                    emailBody: '<p>So‘rovingiz bo‘yicha BirMillat hisobingiz va unga tegishli shaxsiy ma’lumotlar o‘chirildi. Xayr, yana ko‘rishguncha!</p>',
+                    telegramText: "🗑 So'rovingiz bo'yicha BirMillat hisobingiz va unga tegishli shaxsiy ma'lumotlar o'chirildi. Xayr, yana ko'rishguncha!"
+                });
+            } catch (e) { console.error('scheduled account deletion failed for user', r.user_id, e.message); }
+        }
+    } catch (err) { console.error('processScheduledDeletions failed (non-fatal):', err.message); }
+}
+
+
 app.post('/api/telegram/link-token', limit('tg-link-token', 10, 10 * 60 * 1000, tgUserKey), async (req, res) => {
     if (!req.session.userId) return res.status(401).json({ error: 'Unauthorized' });
     try {
@@ -7597,6 +7862,8 @@ app.post(`/telegram/webhook/${TELEGRAM_BOT_TOKEN}`, async (req, res) => {
                 await handleUserCertCallback(cbChatId, data);
             } else if (data.startsWith('cert:') && isTelegramAdmin(cbChatId)) {
                 await handleCertCallback(cbChatId, cbMessageId, data);
+            } else if (data.startsWith('adc:')) {
+                cbToast = await handleAccountDeletionCancelCallback(callbackQuery, cbChatId, cbMessageId, data);
             } else if (data.startsWith('tl:')) {
                 cbToast = await handleTelegramLoginCallback(callbackQuery, cbChatId, cbMessageId, data);
             } else if (data.startsWith('evt:')) {
@@ -9500,33 +9767,7 @@ app.post('/admin/delete-account', async (req, res) => {
     const user = await getUser(username);
     if (!user) return res.send(`Foydalanuvchi "${htmlEsc(username)}" topilmadi.`);
 
-    const id = user.id;
-    const tables = [
-        { sql: 'DELETE FROM event_attendees WHERE user_id = ?' },
-        { sql: 'DELETE FROM event_checkins WHERE user_id = ?' },
-        { sql: 'DELETE FROM event_coordinators WHERE user_id = ?' },
-        { sql: 'DELETE FROM event_reviews WHERE user_id = ?' },
-        { sql: 'DELETE FROM volunteer_responses WHERE user_id = ?' },
-        { sql: 'DELETE FROM community_members WHERE user_id = ?' },
-        { sql: 'DELETE FROM community_messages WHERE sender_id = ?' },
-        { sql: 'DELETE FROM messages WHERE sender_id = ? OR receiver_id = ?', args: [id, id] },
-        { sql: 'DELETE FROM article_likes WHERE user_id = ?' },
-        { sql: 'DELETE FROM article_reports WHERE reporter_id = ?' },
-        { sql: 'DELETE FROM follows WHERE requester_id = ? OR target_id = ?', args: [id, id] },
-        { sql: 'DELETE FROM push_subscriptions WHERE user_id = ?' },
-        { sql: 'DELETE FROM user_badges WHERE user_id = ?' },
-        { sql: 'DELETE FROM notifications WHERE user_id = ?' },
-        { sql: 'DELETE FROM achievements WHERE user_id = ?' },
-        { sql: 'DELETE FROM certificates WHERE user_id = ?' },
-        { sql: 'DELETE FROM community_reads WHERE user_id = ?' },
-        { sql: 'DELETE FROM event_team_posts WHERE author_id = ?' },
-        { sql: 'DELETE FROM telegram_login_requests WHERE user_id = ?' }
-    ];
-    for (const t of tables) {
-        try { await db.execute({ sql: t.sql, args: t.args || [id] }); } catch (e) { console.error(t.sql, e.message); }
-    }
-    await destroyUserSessions(id);
-    await db.execute({ sql: 'DELETE FROM users WHERE id = ?', args: [id] });
+    await deleteAccountData(user);
 
     res.set('Cache-Control', 'no-store');
     res.send(`✅ @${htmlEsc(username)} hisobi va unga tegishli barcha shaxsiy ma'lumotlar (xabarlar, a'zoliklar, kuzatishlar va h.k.) o'chirildi. Uning yaratgan tadbirlari/maqolalari/jamoalari tegilmadi.`);
